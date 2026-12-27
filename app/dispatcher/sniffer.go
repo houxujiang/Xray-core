@@ -105,15 +105,3 @@ func (c compositeResult) Protocol() string {
 func (c compositeResult) Domain() string {
 	return c.domainResult.Domain()
 }
-
-func (c compositeResult) ProtocolForDomainResult() string {
-	return c.domainResult.Protocol()
-}
-
-type SnifferResultComposite interface {
-	ProtocolForDomainResult() string
-}
-
-type SnifferIsProtoSubsetOf interface {
-	IsProtoSubsetOf(protocolName string) bool
-}

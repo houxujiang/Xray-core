@@ -50,9 +50,19 @@ func TestFakeDNSSniff(t *testing.T) {
 		if err != nil || result.Domain() != want || result.Protocol() != "http1" {
 			t.Fatalf("hit=%t: %v, %v", hit, result, err)
 		}
-		req := session.SniffingRequest{OverrideDestinationForProtocol: []string{"fakedns"}}
-		if !d.shouldOverride(ctx, result, req, ob.Target) {
-			t.Fatalf("no FakeDNS override for hit=%t", hit)
+		for _, protocol := range []string{"http", "fakedns"} {
+			target := &session.Outbound{Target: ob.Target}
+			content := &session.Content{SniffingRequest: session.SniffingRequest{
+				OverrideDestinationForProtocol: []string{protocol}, RouteOnly: true,
+			}}
+			d.applySniffResult(ctx, result, target, content)
+			expected := ob.Target
+			if !hit || protocol == "fakedns" {
+				expected.Address = net.DomainAddress(want)
+			}
+			if content.Protocol != "http1" || target.Target != expected || target.RouteTarget.IsValid() {
+				t.Fatalf("hit=%t override=%s: protocol=%s target=%v route=%v", hit, protocol, content.Protocol, target.Target, target.RouteTarget)
+			}
 		}
 	}
 }

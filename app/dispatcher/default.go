@@ -226,9 +226,6 @@ func (d *Dispatcher) shouldOverride(ctx context.Context, result SniffResult, req
 		return false
 	}
 	protocolString := result.Protocol()
-	if resComp, ok := result.(SnifferResultComposite); ok {
-		protocolString = resComp.ProtocolForDomainResult()
-	}
 	for _, p := range request.OverrideDestinationForProtocol {
 		if strings.HasPrefix(protocolString, p) || strings.HasPrefix(p, protocolString) {
 			return true
@@ -237,11 +234,6 @@ func (d *Dispatcher) shouldOverride(ctx context.Context, result SniffResult, req
 			d.fdns.IsIPInIPPool(destination.Address) {
 			errors.LogInfo(ctx, "Using sniffer ", protocolString, " since the fake DNS missed")
 			return true
-		}
-		if resultSubset, ok := result.(SnifferIsProtoSubsetOf); ok {
-			if resultSubset.IsProtoSubsetOf(p) {
-				return true
-			}
 		}
 	}
 
@@ -267,38 +259,8 @@ func (d *Dispatcher) Dispatch(ctx context.Context, destination net.Destination) 
 		ctx = session.ContextWithContent(ctx, content)
 	}
 
-	sniffingRequest := content.SniffingRequest
 	inbound, outbound := d.getLink(ctx)
-	if !sniffingRequest.Enabled {
-		go d.routedDispatch(ctx, outbound, destination)
-	} else {
-		go func() {
-			cReader := &cachedReader{
-				reader: outbound.Reader.(*pipe.Reader),
-			}
-			outbound.Reader = cReader
-			result, err := d.sniff(ctx, cReader, sniffingRequest.MetadataOnly, destination.Network)
-			if err == nil {
-				content.Protocol = result.Protocol()
-			}
-			if err == nil && d.shouldOverride(ctx, result, sniffingRequest, destination) {
-				domain := result.Domain()
-				errors.LogInfo(ctx, "sniffed domain: ", domain)
-				destination.Address = net.ParseAddress(domain)
-				protocol := result.Protocol()
-				if resComp, ok := result.(SnifferResultComposite); ok {
-					protocol = resComp.ProtocolForDomainResult()
-				}
-				isFakeIP := d.fdns != nil && d.fdns.IsIPInIPPool(ob.Target.Address)
-				if sniffingRequest.RouteOnly && protocol != "fakedns" && protocol != "fakedns+others" && !isFakeIP {
-					ob.RouteTarget = destination
-				} else {
-					ob.Target = destination
-				}
-			}
-			d.routedDispatch(ctx, outbound, destination)
-		}()
-	}
+	go d.routedDispatch(ctx, outbound, ob, content)
 	return inbound, nil
 }
 
@@ -321,36 +283,7 @@ func (d *Dispatcher) DispatchLink(ctx context.Context, destination net.Destinati
 		ctx = session.ContextWithContent(ctx, content)
 	}
 	outbound = WrapLink(ctx, d.policy, d.stats, outbound)
-	sniffingRequest := content.SniffingRequest
-	if !sniffingRequest.Enabled {
-		d.routedDispatch(ctx, outbound, destination)
-	} else {
-		cReader := &cachedReader{
-			reader: outbound.Reader.(buf.TimeoutReader),
-		}
-		outbound.Reader = cReader
-		result, err := d.sniff(ctx, cReader, sniffingRequest.MetadataOnly, destination.Network)
-		if err == nil {
-			content.Protocol = result.Protocol()
-		}
-		if err == nil && d.shouldOverride(ctx, result, sniffingRequest, destination) {
-			domain := result.Domain()
-			errors.LogInfo(ctx, "sniffed domain: ", domain)
-			destination.Address = net.ParseAddress(domain)
-			protocol := result.Protocol()
-			if resComp, ok := result.(SnifferResultComposite); ok {
-				protocol = resComp.ProtocolForDomainResult()
-			}
-			isFakeIP := d.fdns != nil && d.fdns.IsIPInIPPool(ob.Target.Address)
-			if sniffingRequest.RouteOnly && protocol != "fakedns" && protocol != "fakedns+others" && !isFakeIP {
-				ob.RouteTarget = destination
-			} else {
-				ob.Target = destination
-			}
-		}
-		d.routedDispatch(ctx, outbound, destination)
-	}
-
+	d.routedDispatch(ctx, outbound, ob, content)
 	return nil
 }
 
@@ -410,9 +343,39 @@ func (d *Dispatcher) sniff(ctx context.Context, cReader *cachedReader, metadataO
 	return contentResult, contentErr
 }
 
-func (d *Dispatcher) routedDispatch(ctx context.Context, link *buf.Link, destination net.Destination) {
-	outbounds := session.OutboundsFromContext(ctx)
-	ob := outbounds[len(outbounds)-1]
+func (d *Dispatcher) applySniffResult(ctx context.Context, result SniffResult, ob *session.Outbound, content *session.Content) net.Destination {
+	// Routing matches the content protocol, but destOverride matches the domain source.
+	content.Protocol = result.Protocol()
+	if composite, ok := result.(*compositeResult); ok {
+		result = composite.domainResult
+	}
+
+	destination := ob.Target
+	request := content.SniffingRequest
+	if !d.shouldOverride(ctx, result, request, destination) {
+		return destination
+	}
+	domain := result.Domain()
+	errors.LogInfo(ctx, "sniffed domain: ", domain)
+	destination.Address = net.ParseAddress(domain)
+	isFakeIP := d.fdns != nil && d.fdns.IsIPInIPPool(ob.Target.Address)
+	if request.RouteOnly && result.Protocol() != "fakedns" && !isFakeIP {
+		ob.RouteTarget = destination
+	} else {
+		ob.Target = destination
+	}
+	return destination
+}
+
+func (d *Dispatcher) routedDispatch(ctx context.Context, link *buf.Link, ob *session.Outbound, content *session.Content) {
+	destination := ob.Target
+	if request := content.SniffingRequest; request.Enabled {
+		reader := &cachedReader{reader: link.Reader.(buf.TimeoutReader)}
+		link.Reader = reader
+		if result, err := d.sniff(ctx, reader, request.MetadataOnly, destination.Network); err == nil {
+			destination = d.applySniffResult(ctx, result, ob, content)
+		}
+	}
 
 	var handler outbound.Handler
 
