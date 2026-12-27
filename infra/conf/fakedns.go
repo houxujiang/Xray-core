@@ -1,6 +1,7 @@
 package conf
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
@@ -15,56 +16,54 @@ type FakeDNSPoolElementConfig struct {
 }
 
 type FakeDNSConfig struct {
-	pool  *FakeDNSPoolElementConfig
-	pools []*FakeDNSPoolElementConfig
+	pools  []*FakeDNSPoolElementConfig
+	single bool // Preserve the object form on a JSON round trip.
 }
 
-// MarshalJSON implements encoding/json.Marshaler.MarshalJSON
 func (f *FakeDNSConfig) MarshalJSON() ([]byte, error) {
-	if (f.pool != nil) != (f.pools != nil) {
-		if f.pool != nil {
-			return json.Marshal(f.pool)
-		} else if f.pools != nil {
-			return json.Marshal(f.pools)
+	if len(f.pools) == 0 {
+		return nil, errors.New("no FakeDNS pools configured")
+	}
+	if f.single {
+		return json.Marshal(f.pools[0])
+	}
+	return json.Marshal(f.pools)
+}
+
+func (f *FakeDNSConfig) UnmarshalJSON(data []byte) error {
+	data = bytes.TrimSpace(data)
+	var pools []*FakeDNSPoolElementConfig
+	single := len(data) > 0 && data[0] == '{'
+	if single {
+		var pool FakeDNSPoolElementConfig
+		if err := json.Unmarshal(data, &pool); err != nil {
+			return err
+		}
+		pools = []*FakeDNSPoolElementConfig{&pool}
+	} else if err := json.Unmarshal(data, &pools); err != nil {
+		return err
+	}
+	if len(pools) == 0 {
+		return errors.New("no FakeDNS pools configured")
+	}
+	for i, pool := range pools {
+		if pool == nil {
+			return errors.New("null FakeDNS pool at index ", i)
 		}
 	}
-	return nil, errors.New("unexpected config state")
-}
-
-// UnmarshalJSON implements encoding/json.Unmarshaler.UnmarshalJSON
-func (f *FakeDNSConfig) UnmarshalJSON(data []byte) error {
-	var pool FakeDNSPoolElementConfig
-	var pools []*FakeDNSPoolElementConfig
-	switch {
-	case json.Unmarshal(data, &pool) == nil:
-		f.pool = &pool
-	case json.Unmarshal(data, &pools) == nil:
-		f.pools = pools
-	default:
-		return errors.New("invalid fakedns config")
-	}
+	*f = FakeDNSConfig{pools: pools, single: single}
 	return nil
 }
 
 func (f *FakeDNSConfig) Build() (*fakedns.FakeDnsPoolMulti, error) {
-	fakeDNSPool := fakedns.FakeDnsPoolMulti{}
-
-	if f.pool != nil {
-		fakeDNSPool.Pools = append(fakeDNSPool.Pools, &fakedns.FakeDnsPool{
-			IpPool:  f.pool.IPPool,
-			LruSize: f.pool.LRUSize,
-		})
-		return &fakeDNSPool, nil
+	if len(f.pools) == 0 {
+		return nil, errors.New("no FakeDNS pools configured")
 	}
-
-	if f.pools != nil {
-		for _, v := range f.pools {
-			fakeDNSPool.Pools = append(fakeDNSPool.Pools, &fakedns.FakeDnsPool{IpPool: v.IPPool, LruSize: v.LRUSize})
-		}
-		return &fakeDNSPool, nil
+	config := &fakedns.FakeDnsPoolMulti{Pools: make([]*fakedns.FakeDnsPool, len(f.pools))}
+	for i, pool := range f.pools {
+		config.Pools[i] = &fakedns.FakeDnsPool{IpPool: pool.IPPool, LruSize: pool.LRUSize}
 	}
-
-	return nil, errors.New("no valid FakeDNS config")
+	return config, nil
 }
 
 type FakeDNSPostProcessingStage struct{}
@@ -91,30 +90,18 @@ func (FakeDNSPostProcessingStage) Process(config *Config) error {
 	if fakeDNSInUse {
 		// Add a Fake DNS Config if there is none
 		if config.FakeDNS == nil {
-			config.FakeDNS = &FakeDNSConfig{}
-			switch {
-			case isIPv4Enable && isIPv6Enable:
-				config.FakeDNS.pools = []*FakeDNSPoolElementConfig{
-					{
-						IPPool:  fakedns.FakeIPv4Pool,
-						LRUSize: 32768,
-					},
-					{
-						IPPool:  fakedns.FakeIPv6Pool,
-						LRUSize: 32768,
-					},
-				}
-			case !isIPv4Enable && isIPv6Enable:
-				config.FakeDNS.pool = &FakeDNSPoolElementConfig{
-					IPPool:  fakedns.FakeIPv6Pool,
-					LRUSize: 65535,
-				}
-			case isIPv4Enable && !isIPv6Enable:
-				config.FakeDNS.pool = &FakeDNSPoolElementConfig{
-					IPPool:  fakedns.FakeIPv4Pool,
-					LRUSize: 65535,
-				}
+			size := int64(32768)
+			if isIPv4Enable != isIPv6Enable {
+				size = 65535
 			}
+			var pools []*FakeDNSPoolElementConfig
+			if isIPv4Enable {
+				pools = append(pools, &FakeDNSPoolElementConfig{IPPool: fakedns.FakeIPv4Pool, LRUSize: size})
+			}
+			if isIPv6Enable {
+				pools = append(pools, &FakeDNSPoolElementConfig{IPPool: fakedns.FakeIPv6Pool, LRUSize: size})
+			}
+			config.FakeDNS = &FakeDNSConfig{pools: pools, single: len(pools) == 1}
 		}
 
 		// Check if there is a Inbound with necessary sniffer on
