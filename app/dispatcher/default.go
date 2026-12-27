@@ -287,7 +287,7 @@ func (d *Dispatcher) DispatchLink(ctx context.Context, destination net.Destinati
 	return nil
 }
 
-func (d *Dispatcher) sniff(ctx context.Context, cReader *cachedReader, metadataOnly bool, network net.Network) (SniffResult, error) {
+func (d *Dispatcher) sniff(ctx context.Context, cReader *cachedReader, metadataOnly bool, network net.Network) (domainSource, protocolSource SniffResult, err error) {
 	payload := buf.NewWithSize(32767)
 	defer payload.Release()
 
@@ -296,7 +296,7 @@ func (d *Dispatcher) sniff(ctx context.Context, cReader *cachedReader, metadataO
 	metaresult, metadataErr := sniffer.SniffMetadata(ctx)
 
 	if metadataOnly {
-		return metaresult, metadataErr
+		return metaresult, metaresult, metadataErr
 	}
 
 	contentResult, contentErr := func() (SniffResult, error) {
@@ -334,24 +334,18 @@ func (d *Dispatcher) sniff(ctx context.Context, cReader *cachedReader, metadataO
 			}
 		}
 	}()
-	if contentErr != nil && metadataErr == nil {
-		return metaresult, nil
+	if metadataErr != nil {
+		return contentResult, contentResult, contentErr
 	}
-	if contentErr == nil && metadataErr == nil {
-		return CompositeResult(metaresult, contentResult), nil
+	if contentErr != nil {
+		return metaresult, metaresult, nil
 	}
-	return contentResult, contentErr
+	// FakeDNS supplies the domain while routing matches the content protocol.
+	return metaresult, contentResult, nil
 }
 
-func (d *Dispatcher) applySniffResult(ctx context.Context, result SniffResult, ob *session.Outbound, content *session.Content) net.Destination {
-	// Routing matches the content protocol, but destOverride matches the domain source.
-	content.Protocol = result.Protocol()
-	if composite, ok := result.(*compositeResult); ok {
-		result = composite.domainResult
-	}
-
+func (d *Dispatcher) overrideDestination(ctx context.Context, result SniffResult, ob *session.Outbound, request session.SniffingRequest) net.Destination {
 	destination := ob.Target
-	request := content.SniffingRequest
 	if !d.shouldOverride(ctx, result, request, destination) {
 		return destination
 	}
@@ -372,8 +366,9 @@ func (d *Dispatcher) routedDispatch(ctx context.Context, link *buf.Link, ob *ses
 	if request := content.SniffingRequest; request.Enabled {
 		reader := &cachedReader{reader: link.Reader.(buf.TimeoutReader)}
 		link.Reader = reader
-		if result, err := d.sniff(ctx, reader, request.MetadataOnly, destination.Network); err == nil {
-			destination = d.applySniffResult(ctx, result, ob, content)
+		if domainSource, protocolSource, err := d.sniff(ctx, reader, request.MetadataOnly, destination.Network); err == nil {
+			content.Protocol = protocolSource.Protocol()
+			destination = d.overrideDestination(ctx, domainSource, ob, request)
 		}
 	}
 

@@ -88,20 +88,3 @@ func (s *Sniffer) Sniff(ctx context.Context, payload []byte, network net.Network
 	}
 	return nil, errUnknownContent
 }
-
-func CompositeResult(domainResult SniffResult, protocolResult SniffResult) SniffResult {
-	return &compositeResult{domainResult: domainResult, protocolResult: protocolResult}
-}
-
-type compositeResult struct {
-	domainResult   SniffResult
-	protocolResult SniffResult
-}
-
-func (c compositeResult) Protocol() string {
-	return c.protocolResult.Protocol()
-}
-
-func (c compositeResult) Domain() string {
-	return c.domainResult.Domain()
-}

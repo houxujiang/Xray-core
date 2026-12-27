@@ -23,9 +23,9 @@ func TestFakeDNSSniff(t *testing.T) {
 	if _, err := NewSniffer(nil).SniffMetadata(ctx); err != common.ErrNoClue {
 		t.Fatalf("disabled FakeDNS: %v", err)
 	}
-	result, err := d.sniff(ctx, nil, true, net.Network_UDP)
-	if err != nil || result.Domain() != "mapped.example" || result.Protocol() != "fakedns" {
-		t.Fatalf("metadata: %v, %v", result, err)
+	domainSource, protocolSource, err := d.sniff(ctx, nil, true, net.Network_UDP)
+	if err != nil || domainSource.Domain() != "mapped.example" || protocolSource.Protocol() != "fakedns" {
+		t.Fatalf("metadata: %v, %v, %v", domainSource, protocolSource, err)
 	}
 
 	ob.Target = net.TCPDestination(ip, 80)
@@ -41,27 +41,25 @@ func TestFakeDNSSniff(t *testing.T) {
 			t.Fatal(err)
 		}
 		cached := &cachedReader{reader: reader}
-		result, err := d.sniff(ctx, cached, false, net.Network_TCP)
+		domainSource, protocolSource, err := d.sniff(ctx, cached, false, net.Network_TCP)
 		cached.Interrupt()
 		want := "content.example"
 		if hit {
 			want = "mapped.example"
 		}
-		if err != nil || result.Domain() != want || result.Protocol() != "http1" {
-			t.Fatalf("hit=%t: %v, %v", hit, result, err)
+		if err != nil || domainSource.Domain() != want || protocolSource.Protocol() != "http1" {
+			t.Fatalf("hit=%t: %v, %v, %v", hit, domainSource, protocolSource, err)
 		}
-		for _, protocol := range []string{"http", "fakedns"} {
+		for _, override := range []string{"http", "fakedns"} {
 			target := &session.Outbound{Target: ob.Target}
-			content := &session.Content{SniffingRequest: session.SniffingRequest{
-				OverrideDestinationForProtocol: []string{protocol}, RouteOnly: true,
-			}}
-			d.applySniffResult(ctx, result, target, content)
+			request := session.SniffingRequest{OverrideDestinationForProtocol: []string{override}, RouteOnly: true}
+			d.overrideDestination(ctx, domainSource, target, request)
 			expected := ob.Target
-			if !hit || protocol == "fakedns" {
+			if !hit || override == "fakedns" {
 				expected.Address = net.DomainAddress(want)
 			}
-			if content.Protocol != "http1" || target.Target != expected || target.RouteTarget.IsValid() {
-				t.Fatalf("hit=%t override=%s: protocol=%s target=%v route=%v", hit, protocol, content.Protocol, target.Target, target.RouteTarget)
+			if target.Target != expected || target.RouteTarget.IsValid() {
+				t.Fatalf("hit=%t override=%s: target=%v route=%v", hit, override, target.Target, target.RouteTarget)
 			}
 		}
 	}
