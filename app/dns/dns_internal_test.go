@@ -57,3 +57,17 @@ func TestMayUseSystemResolver(t *testing.T) {
 		})
 	}
 }
+
+func TestUDPReceiverLifecycle(t *testing.T) {
+	s := NewClassicNameServer(net.UDPDestination(net.LocalHostIP, 53), nil, false, false, 0, nil)
+	if s.readerDone != nil {
+		t.Fatal("started receiver before first query")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := s.QueryIP(t.Context(), "example.org", feature_dns.IPOption{IPv4Enable: true})
+	if err == nil || s.readerDone != nil {
+		t.Fatalf("query after close: %v", err)
+	}
+}

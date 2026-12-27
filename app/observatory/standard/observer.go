@@ -1,39 +1,40 @@
-package observatory
+package standard
 
 import (
 	"context"
 	"net"
 	"net/http"
-	"net/url"
 	"slices"
 	"sort"
 	"sync"
 	"time"
 
+	"github.com/xtls/xray-core/app/dispatcher"
+	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/app/outbound"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/errors"
 	v2net "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/transport/internet/tagged"
-	"google.golang.org/protobuf/proto"
 )
 
 type Observer struct {
-	config *Config
+	config *observatory.Config
 	ctx    context.Context
 	cancel context.CancelFunc
 
 	statusLock sync.Mutex
-	status     []*OutboundStatus
+	status     []*observatory.OutboundStatus
 
 	ohm        outbound.Manager
-	dispatcher routing.Dispatcher
+	dispatcher *dispatcher.Dispatcher
 }
 
-func (o *Observer) GetObservation(ctx context.Context) (proto.Message, error) {
-	return &ObservationResult{Status: o.status}, nil
+func (o *Observer) GetObservation() *observatory.ObservationResult {
+	o.statusLock.Lock()
+	defer o.statusLock.Unlock()
+	return &observatory.ObservationResult{Status: slices.Clone(o.status)}
 }
 
 func (o *Observer) Start() error {
@@ -119,7 +120,7 @@ func (o *Observer) clearRemovedOutbounds(outbounds []string) {
 	if len(o.status) == 0 {
 		return
 	}
-	var pruned []*OutboundStatus
+	var pruned []*observatory.OutboundStatus
 	for _, status := range o.status {
 		if slices.Contains(outbounds, status.OutboundTag) {
 			pruned = append(pruned, status)
@@ -128,22 +129,19 @@ func (o *Observer) clearRemovedOutbounds(outbounds []string) {
 	o.status = pruned
 }
 
-func (o *Observer) probe(outbound string) ProbeResult {
+func (o *Observer) probe(outbound string) observatory.ProbeResult {
 	errorCollectorForRequest := newErrorCollector()
 	probeCtx, cancel := context.WithTimeout(o.ctx, time.Second*5)
 	defer cancel()
 
 	httpTransport := http.Transport{
 		DisableKeepAlives: true,
-		Proxy: func(*http.Request) (*url.URL, error) {
-			return nil, nil
-		},
 		DialContext: func(ctx context.Context, network string, addr string) (net.Conn, error) {
 			dest, err := v2net.ParseDestination(network + ":" + addr)
 			if err != nil {
 				return nil, errors.New("cannot understand address").Base(err)
 			}
-			conn, err := tagged.Dialer(ctx, o.dispatcher, dest, outbound)
+			conn, err := tagged.DialTaggedOutbound(ctx, o.dispatcher, dest, outbound)
 			if err != nil {
 				return nil, errors.New("cannot dial remote address ", dest).Base(err)
 			}
@@ -180,46 +178,38 @@ func (o *Observer) probe(outbound string) ProbeResult {
 	if err != nil {
 		errorMessage := "the outbound " + outbound + " is dead: GET request failed:" + err.Error() + "with outbound handler report underlying connection failed"
 		errors.LogInfoInner(o.ctx, errorCollectorForRequest.UnderlyingError(), errorMessage)
-		return ProbeResult{Alive: false, LastErrorReason: errorMessage}
+		return observatory.ProbeResult{Alive: false, LastErrorReason: errorMessage}
 	}
 	errors.LogInfo(o.ctx, "the outbound ", outbound, " is alive:", GETTime.Seconds())
-	return ProbeResult{Alive: true, Delay: GETTime.Milliseconds()}
+	return observatory.ProbeResult{Alive: true, Delay: GETTime.Milliseconds()}
 }
 
-func (o *Observer) updateStatusForResult(outbound string, result *ProbeResult) {
+func (o *Observer) updateStatusForResult(outbound string, result *observatory.ProbeResult) {
 	o.statusLock.Lock()
 	defer o.statusLock.Unlock()
-	var status *OutboundStatus
-	if location := o.findStatusLocationLockHolderOnly(outbound); location != -1 {
-		status = o.status[location]
-	} else {
-		status = &OutboundStatus{}
-		o.status = append(o.status, status)
+	// Published status objects are immutable. Only replace the entry being probed.
+	status := &observatory.OutboundStatus{
+		OutboundTag: outbound, LastTryTime: time.Now().Unix(), Alive: result.Alive, Delay: result.Delay,
 	}
-
-	status.LastTryTime = time.Now().Unix()
-	status.OutboundTag = outbound
-	status.Alive = result.Alive
 	if result.Alive {
-		status.Delay = result.Delay
 		status.LastSeenTime = status.LastTryTime
-		status.LastErrorReason = ""
 	} else {
-		status.LastErrorReason = result.LastErrorReason
 		status.Delay = 99999999
+		status.LastErrorReason = result.LastErrorReason
 	}
-}
-
-func (o *Observer) findStatusLocationLockHolderOnly(outbound string) int {
-	for i, v := range o.status {
-		if v.OutboundTag == outbound {
-			return i
+	for i, previous := range o.status {
+		if previous.OutboundTag == outbound {
+			if !result.Alive {
+				status.LastSeenTime = previous.LastSeenTime
+			}
+			o.status[i] = status
+			return
 		}
 	}
-	return -1
+	o.status = append(o.status, status)
 }
 
-func New(ctx context.Context, config *Config, outboundManager outbound.Manager, dispatcher routing.Dispatcher) *Observer {
+func New(ctx context.Context, config *observatory.Config, outboundManager outbound.Manager, dispatcher *dispatcher.Dispatcher) *Observer {
 	ctx, cancel := context.WithCancel(ctx)
 	return &Observer{
 		config:     config,

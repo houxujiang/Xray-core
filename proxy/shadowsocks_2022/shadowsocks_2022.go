@@ -4,9 +4,9 @@ import (
 	"context"
 	"maps"
 
+	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/proxyman/inbound"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	c "github.com/xtls/xray-core/common/ctx"
@@ -47,7 +47,7 @@ func (s *ServerUDPSession) EnsureLink(
 	ctx context.Context,
 	conn stat.Connection,
 	dest net.Destination,
-	dispatcher routing.Dispatcher,
+	dispatcher *dispatcher.Dispatcher,
 	policyManager *policy.Instance,
 	responseEncoder func(dest net.Destination, payload []byte) ([]byte, error),
 ) (*buf.Link, error) {

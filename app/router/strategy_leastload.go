@@ -133,14 +133,7 @@ func (s *LeastLoadStrategy) getNodes(candidates []string) []*node {
 		errors.LogError(s.ctx, "observer is nil")
 		return make([]*node, 0)
 	}
-	observeResult, err := s.observer.GetObservation(s.ctx)
-	if err != nil {
-		errors.LogInfoInner(s.ctx, err, "cannot get observation")
-		return make([]*node, 0)
-	}
-
-	results := observeResult.(*observatory.ObservationResult)
-
+	results := s.observer.GetObservation()
 	var ret []*node
 
 	for _, v := range results.Status {

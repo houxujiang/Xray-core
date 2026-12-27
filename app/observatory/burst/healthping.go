@@ -8,7 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/app/dispatcher"
+	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/common/dice"
 	"github.com/xtls/xray-core/common/errors"
 )
@@ -28,7 +29,7 @@ type HealthPing struct {
 	ctx           context.Context
 	cancelCtx     context.CancelFunc
 	cancelPending atomic.Pointer[context.CancelFunc]
-	dispatcher    routing.Dispatcher
+	dispatcher    *dispatcher.Dispatcher
 	access        sync.Mutex
 	ticker        *time.Ticker
 
@@ -37,10 +38,9 @@ type HealthPing struct {
 }
 
 // NewHealthPing creates a new HealthPing with settings
-func NewHealthPing(ctx context.Context, dispatcher routing.Dispatcher, config *HealthPingConfig) *HealthPing {
+func NewHealthPing(ctx context.Context, dispatcher *dispatcher.Dispatcher, config *HealthPingConfig) *HealthPing {
 	settings := &HealthPingSettings{}
 	if config != nil {
-
 		var httpMethod string
 		if config.HttpMethod == "" {
 			httpMethod = "HEAD"
@@ -88,7 +88,7 @@ func NewHealthPing(ctx context.Context, dispatcher routing.Dispatcher, config *H
 }
 
 // StartScheduler implements the HealthChecker
-func (h *HealthPing) StartScheduler(selector func() ([]string, error)) {
+func (h *HealthPing) StartScheduler(manager outbound.Manager, selectors []string) {
 	if h.ticker != nil {
 		return
 	}
@@ -96,24 +96,12 @@ func (h *HealthPing) StartScheduler(selector func() ([]string, error)) {
 	ticker := time.NewTicker(interval)
 	h.ticker = ticker
 
-	// init run to get a fast check result
-	go func() {
-		tags, err := selector()
-		if err != nil {
-			errors.LogWarning(h.ctx, "error select outbounds for initial health check: ", err)
-			return
-		}
-		h.Check(tags)
-	}()
-
+	// Probe immediately, then spread subsequent samples over each interval.
+	go func() { h.Check(manager.Select(selectors)) }()
 	go func() {
 		for {
 			go func() {
-				tags, err := selector()
-				if err != nil {
-					errors.LogWarning(h.ctx, "error select outbounds for scheduled health check: ", err)
-					return
-				}
+				tags := manager.Select(selectors)
 				subCtx, cancel := context.WithCancel(h.ctx)
 				defer cancel()
 				old := h.cancelPending.Swap(&cancel)

@@ -4,9 +4,9 @@ import (
 	"context"
 	"sync"
 
+	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/proxyman"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
@@ -163,7 +163,7 @@ func (m *Manager) Close() error {
 }
 
 // NewHandler creates a new *AlwaysOnInboundHandler based on the given config.
-func NewHandler(ctx context.Context, config *configpb.InboundHandlerConfig, pm *policy.Instance, sm *stats.Instance, dispatcher routing.Dispatcher, create CreateProxy) (*AlwaysOnInboundHandler, error) {
+func NewHandler(ctx context.Context, config *configpb.InboundHandlerConfig, pm *policy.Instance, sm *stats.Instance, dispatcher *dispatcher.Dispatcher, create CreateProxy) (*AlwaysOnInboundHandler, error) {
 	rawReceiverSettings, err := config.ReceiverSettings.GetInstance()
 	if err != nil {
 		return nil, err

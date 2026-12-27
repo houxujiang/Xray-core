@@ -2,7 +2,7 @@ package router
 
 import (
 	"context"
-	sync "sync"
+	"sync"
 
 	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/app/outbound"
@@ -11,14 +11,10 @@ import (
 
 type BalancingStrategy interface {
 	PickOutbound([]string) string
-}
-
-type BalancingPrincipleTarget interface {
 	GetPrincipleTarget([]string) []string
 }
 
 type RoundRobinStrategy struct {
-	ctx         context.Context
 	observatory observatory.Observatory
 	mu          sync.Mutex
 	index       int
@@ -28,32 +24,27 @@ func (s *RoundRobinStrategy) GetPrincipleTarget(strings []string) []string {
 	return strings
 }
 
-func (s *RoundRobinStrategy) PickOutbound(tags []string) string {
-	if s.observatory != nil {
-		observeReport, err := s.observatory.GetObservation(s.ctx)
-		if err == nil {
-			aliveTags := make([]string, 0)
-			if result, ok := observeReport.(*observatory.ObservationResult); ok {
-				status := result.Status
-				statusMap := make(map[string]*observatory.OutboundStatus)
-				for _, outboundStatus := range status {
-					statusMap[outboundStatus.OutboundTag] = outboundStatus
-				}
-				for _, candidate := range tags {
-					if outboundStatus, found := statusMap[candidate]; found {
-						if outboundStatus.Alive {
-							aliveTags = append(aliveTags, candidate)
-						}
-					} else {
-						// unfound candidate is considered alive
-						aliveTags = append(aliveTags, candidate)
-					}
-				}
-				tags = aliveTags
-			}
+// Unknown candidates stay eligible until the first probe.
+func aliveCandidates(observer observatory.Observatory, tags []string) []string {
+	if observer == nil {
+		return tags
+	}
+	statuses := observer.GetObservation().Status
+	alive := make(map[string]bool, len(statuses))
+	for _, s := range statuses {
+		alive[s.OutboundTag] = s.Alive
+	}
+	selected := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		if ok, known := alive[tag]; !known || ok {
+			selected = append(selected, tag)
 		}
 	}
+	return selected
+}
 
+func (s *RoundRobinStrategy) PickOutbound(tags []string) string {
+	tags = aliveCandidates(s.observatory, tags)
 	n := len(tags)
 	if n == 0 {
 		// goes to fallbackTag
@@ -113,14 +104,12 @@ func (b *Balancer) SelectOutbounds() ([]string, error) {
 
 func (r *Router) GetPrincipleTarget(tag string) ([]string, error) {
 	if b, ok := r.balancer(tag); ok {
-		if s, ok := b.strategy.(BalancingPrincipleTarget); ok {
-			candidates, err := b.SelectOutbounds()
-			if err != nil {
-				return nil, errors.New("unable to select outbounds").Base(err)
-			}
-			return s.GetPrincipleTarget(candidates), nil
+		candidates, err := b.SelectOutbounds()
+		if err != nil {
+			return nil, errors.New("unable to select outbounds").Base(err)
 		}
-		return nil, errors.New("unsupported GetPrincipleTarget")
+		return b.strategy.GetPrincipleTarget(candidates), nil
+
 	}
 	return nil, errors.New("cannot find tag")
 }

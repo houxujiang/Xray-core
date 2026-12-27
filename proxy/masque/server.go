@@ -10,8 +10,8 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/xtls/xray-core/app/dispatcher"
 	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/buf"
 	c "github.com/xtls/xray-core/common/ctx"
 	"github.com/xtls/xray-core/common/errors"
@@ -36,7 +36,7 @@ const (
 
 type Server struct {
 	validator  *validator
-	dispatcher routing.Dispatcher
+	dispatcher *dispatcher.Dispatcher
 	ctx        context.Context
 	tag        string
 	sniffing   session.SniffingRequest
@@ -253,7 +253,7 @@ func (s *Server) Network() []net.Network {
 	return []net.Network{net.Network_TCP}
 }
 
-func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Connection, dispatcher routing.Dispatcher) error {
+func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Connection, dispatcher *dispatcher.Dispatcher) error {
 	sconn, ok := stat.TryUnwrapStatsConn(conn).(*masque.ServerConn)
 	if !ok {
 		return errors.New("not a MASQUE connection")

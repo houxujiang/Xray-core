@@ -1,10 +1,14 @@
-package observatory
+package standard
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/xtls/xray-core/app/observatory"
+)
 
 func TestObserverUpdateStatusPrunesStaleOutbounds(t *testing.T) {
 	observer := &Observer{
-		status: []*OutboundStatus{
+		status: []*observatory.OutboundStatus{
 			{
 				OutboundTag:     "keep",
 				Alive:           true,
@@ -50,7 +54,7 @@ func TestObserverUpdateStatusPrunesStaleOutbounds(t *testing.T) {
 
 func TestObserverUpdateStatusClearsWhenNoOutboundsRemain(t *testing.T) {
 	observer := &Observer{
-		status: []*OutboundStatus{
+		status: []*observatory.OutboundStatus{
 			{OutboundTag: "drop-1"},
 			{OutboundTag: "drop-2"},
 		},
@@ -60,5 +64,16 @@ func TestObserverUpdateStatusClearsWhenNoOutboundsRemain(t *testing.T) {
 
 	if len(observer.status) != 0 {
 		t.Fatalf("expected all statuses to be removed, got %d", len(observer.status))
+	}
+}
+
+func TestObservationSnapshot(t *testing.T) {
+	o := new(Observer)
+	o.updateStatusForResult("one", &observatory.ProbeResult{Alive: true, Delay: 42})
+	report := o.GetObservation()
+	before := report.Status[0]
+	o.updateStatusForResult("one", &observatory.ProbeResult{LastErrorReason: "timeout"})
+	if !before.Alive || before.Delay != 42 {
+		t.Fatalf("previous observation changed: %v", before)
 	}
 }

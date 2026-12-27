@@ -10,7 +10,6 @@ import (
 	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/router"
-	routing_session "github.com/xtls/xray-core/app/router/session"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -94,8 +93,8 @@ func (r *cachedReader) Interrupt() {
 	common.Interrupt(r.reader)
 }
 
-// DefaultDispatcher is a default implementation of Dispatcher.
-type DefaultDispatcher struct {
+// Dispatcher routes links to outbound handlers.
+type Dispatcher struct {
 	ohm    outbound.Manager
 	router *router.Router
 	policy *policy.Instance
@@ -103,8 +102,8 @@ type DefaultDispatcher struct {
 	fdns   dns.FakeDNSEngine
 }
 
-// Init initializes DefaultDispatcher.
-func (d *DefaultDispatcher) Init(om outbound.Manager, router *router.Router, pm *policy.Instance, sm *stats.Instance, fakeDNS dns.FakeDNSEngine) {
+// Init initializes Dispatcher.
+func (d *Dispatcher) Init(om outbound.Manager, router *router.Router, pm *policy.Instance, sm *stats.Instance, fakeDNS dns.FakeDNSEngine) {
 	d.ohm = om
 	d.router = router
 	d.policy = pm
@@ -113,14 +112,14 @@ func (d *DefaultDispatcher) Init(om outbound.Manager, router *router.Router, pm 
 }
 
 // Start implements common.Runnable.
-func (*DefaultDispatcher) Start() error {
+func (*Dispatcher) Start() error {
 	return nil
 }
 
 // Close implements common.Closable.
-func (*DefaultDispatcher) Close() error { return nil }
+func (*Dispatcher) Close() error { return nil }
 
-func (d *DefaultDispatcher) getLink(ctx context.Context) (*buf.Link, *buf.Link) {
+func (d *Dispatcher) getLink(ctx context.Context) (*buf.Link, *buf.Link) {
 	opt := pipe.OptionsFromContext(ctx)
 	uplinkReader, uplinkWriter := pipe.New(opt...)
 	downlinkReader, downlinkWriter := pipe.New(opt...)
@@ -215,7 +214,7 @@ func trackOnlineIP(ctx context.Context, sm *stats.Instance, email, ip string) {
 	}
 }
 
-func (d *DefaultDispatcher) shouldOverride(ctx context.Context, result SniffResult, request session.SniffingRequest, destination net.Destination) bool {
+func (d *Dispatcher) shouldOverride(ctx context.Context, result SniffResult, request session.SniffingRequest, destination net.Destination) bool {
 	domain := result.Domain()
 	if domain == "" {
 		return false
@@ -249,8 +248,8 @@ func (d *DefaultDispatcher) shouldOverride(ctx context.Context, result SniffResu
 	return false
 }
 
-// Dispatch implements routing.Dispatcher.
-func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destination) (*buf.Link, error) {
+// Dispatch opens a link to the selected outbound.
+func (d *Dispatcher) Dispatch(ctx context.Context, destination net.Destination) (*buf.Link, error) {
 	if !destination.IsValid() {
 		panic("Dispatcher: Invalid destination.")
 	}
@@ -306,8 +305,8 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
 	return inbound, nil
 }
 
-// DispatchLink implements routing.Dispatcher.
-func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.Destination, outbound *buf.Link) error {
+// DispatchLink routes an existing link.
+func (d *Dispatcher) DispatchLink(ctx context.Context, destination net.Destination, outbound *buf.Link) error {
 	if !destination.IsValid() {
 		return errors.New("Dispatcher: Invalid destination.")
 	}
@@ -361,7 +360,7 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 	return nil
 }
 
-func (d *DefaultDispatcher) sniff(ctx context.Context, cReader *cachedReader, metadataOnly bool, network net.Network) (SniffResult, error) {
+func (d *Dispatcher) sniff(ctx context.Context, cReader *cachedReader, metadataOnly bool, network net.Network) (SniffResult, error) {
 	payload := buf.NewWithSize(32767)
 	defer payload.Release()
 
@@ -417,14 +416,12 @@ func (d *DefaultDispatcher) sniff(ctx context.Context, cReader *cachedReader, me
 	return contentResult, contentErr
 }
 
-func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *buf.Link, destination net.Destination) {
+func (d *Dispatcher) routedDispatch(ctx context.Context, link *buf.Link, destination net.Destination) {
 	outbounds := session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 
 	var handler outbound.Handler
 
-	routingLink := routing_session.AsRoutingContext(ctx)
-	inTag := routingLink.GetInboundTag()
 	isPickRoute := 0
 	if forcedOutboundTag := session.GetForcedOutboundTagFromContext(ctx); forcedOutboundTag != "" {
 		ctx = session.SetForcedOutboundTagToContext(ctx, "")
@@ -439,14 +436,14 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *buf.Link, 
 			return
 		}
 	} else if d.router != nil {
-		if route, err := d.router.PickRoute(routingLink); err == nil {
-			outTag := route.GetOutboundTag()
+		if route, err := d.router.PickRoute(router.ContextFromSession(ctx)); err == nil {
+			outTag := route.OutboundTag
 			if h := d.ohm.GetHandler(outTag); h != nil {
 				isPickRoute = 2
-				if route.GetRuleTag() == "" {
+				if route.RuleTag == "" {
 					errors.LogInfo(ctx, "taking detour [", outTag, "] for [", destination, "]")
 				} else {
-					errors.LogInfo(ctx, "Hit route rule: [", route.GetRuleTag(), "] so taking detour [", outTag, "] for [", destination, "]")
+					errors.LogInfo(ctx, "Hit route rule: [", route.RuleTag, "] so taking detour [", outTag, "] for [", destination, "]")
 				}
 				handler = h
 			} else {
@@ -477,6 +474,10 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *buf.Link, 
 	ob.Tag = handler.Tag()
 	if accessMessage := log.AccessMessageFromContext(ctx); accessMessage != nil {
 		if tag := handler.Tag(); tag != "" {
+			var inTag string
+			if in := session.InboundFromContext(ctx); in != nil {
+				inTag = in.Tag
+			}
 			if inTag == "" {
 				accessMessage.Detour = tag
 			} else if isPickRoute == 1 {

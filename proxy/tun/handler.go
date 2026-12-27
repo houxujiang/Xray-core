@@ -7,9 +7,9 @@ import (
 	"sync/atomic"
 	"syscall"
 
+	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/policy"
 	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -38,7 +38,7 @@ type Handler struct {
 	tun    Tun
 
 	policyManager   *policy.Instance
-	dispatcher      routing.Dispatcher
+	dispatcher      *dispatcher.Dispatcher
 	tag             string
 	sniffingRequest session.SniffingRequest
 	uplinkCounter   stats.Counter
@@ -270,7 +270,7 @@ func (t *Handler) Network() []net.Network {
 
 // Process implements proxy.Inbound
 // and exists only to comply to proxy interface, which should never get any inputs due to no listening ports
-func (t *Handler) Process(ctx context.Context, network net.Network, conn stat.Connection, dispatcher routing.Dispatcher) error {
+func (t *Handler) Process(ctx context.Context, network net.Network, conn stat.Connection, dispatcher *dispatcher.Dispatcher) error {
 	return nil
 }
 

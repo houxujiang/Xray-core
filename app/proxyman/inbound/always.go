@@ -4,9 +4,9 @@ import (
 	"context"
 	"sync"
 
+	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/proxyman"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
@@ -64,7 +64,7 @@ type AlwaysOnInboundHandler struct {
 
 	proxyConfig    proto.Message
 	receiverConfig *proxyman.ReceiverConfig
-	dispatcher     routing.Dispatcher
+	dispatcher     *dispatcher.Dispatcher
 	mu             sync.Mutex
 	workers        []*inboundWorker
 	cancel         context.CancelFunc
@@ -74,7 +74,7 @@ type AlwaysOnInboundHandler struct {
 // CreateProxy builds an inbound proxy and returns the decoded proxy config.
 type CreateProxy func(context.Context, *serial.TypedMessage) (proxy.Inbound, proto.Message, error)
 
-func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *proxyman.ReceiverConfig, settings *serial.TypedMessage, pm *policy.Instance, sm *stats.Instance, dispatcher routing.Dispatcher, create CreateProxy) (*AlwaysOnInboundHandler, error) {
+func NewAlwaysOnInboundHandler(ctx context.Context, tag string, receiverConfig *proxyman.ReceiverConfig, settings *serial.TypedMessage, pm *policy.Instance, sm *stats.Instance, dispatcher *dispatcher.Dispatcher, create CreateProxy) (*AlwaysOnInboundHandler, error) {
 	sniffingRequest, err := proxyman.BuildSniffingRequest(receiverConfig.SniffingSettings)
 	if err != nil {
 		return nil, err

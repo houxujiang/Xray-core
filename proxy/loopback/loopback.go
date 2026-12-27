@@ -3,8 +3,8 @@ package loopback
 import (
 	"context"
 
+	"github.com/xtls/xray-core/app/dispatcher"
 	proxyman "github.com/xtls/xray-core/app/proxyman"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/session"
@@ -14,7 +14,7 @@ import (
 type Loopback struct {
 	inboundTag         string
 	sniffingRequest    session.SniffingRequest
-	dispatcherInstance routing.Dispatcher
+	dispatcherInstance *dispatcher.Dispatcher
 }
 
 func (l *Loopback) Process(ctx context.Context, link *buf.Link) error {
@@ -48,7 +48,7 @@ func (l *Loopback) Process(ctx context.Context, link *buf.Link) error {
 	return nil
 }
 
-func (l *Loopback) init(config *Config, dispatcherInstance routing.Dispatcher) error {
+func (l *Loopback) init(config *Config, dispatcherInstance *dispatcher.Dispatcher) error {
 	l.dispatcherInstance = dispatcherInstance
 	l.inboundTag = config.InboundTag
 	if config.Sniffing.GetEnabled() {

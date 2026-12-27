@@ -10,7 +10,6 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/xtls/xray-core/app/router"
 	. "github.com/xtls/xray-core/app/router/command"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/geodata"
@@ -20,6 +19,10 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
 )
+
+func testRoute(tc *RoutingContext) router.Route {
+	return router.Route{Context: AsRoutingContext(tc), OutboundTag: tc.OutboundTag, OutboundGroupTags: tc.OutboundGroupTags}
+}
 
 func TestServiceSubscribeRoutingStats(t *testing.T) {
 	c := stats.NewChannel(&stats.ChannelConfig{
@@ -68,7 +71,7 @@ func TestServiceSubscribeRoutingStats(t *testing.T) {
 				}
 			}
 			for _, tc := range testCases {
-				c.Publish(context.Background(), AsRoutingRoute(tc))
+				c.Publish(context.Background(), testRoute(tc))
 				time.Sleep(time.Millisecond)
 			}
 			return nil
@@ -202,7 +205,7 @@ func TestServiceSubscribeSubsetOfFields(t *testing.T) {
 				}
 			}
 			for _, tc := range testCases {
-				c.Publish(context.Background(), AsRoutingRoute(tc))
+				c.Publish(context.Background(), testRoute(tc))
 				time.Sleep(time.Millisecond)
 			}
 			return nil
@@ -243,8 +246,10 @@ func TestServiceSubscribeSubsetOfFields(t *testing.T) {
 				stat := &RoutingContext{ // Only a subset of stats is retrieved
 					SourceIPs:         tc.SourceIPs,
 					TargetIPs:         tc.TargetIPs,
+					LocalIPs:          tc.LocalIPs,
 					SourcePort:        tc.SourcePort,
 					TargetPort:        tc.TargetPort,
+					LocalPort:         tc.LocalPort,
 					TargetDomain:      tc.TargetDomain,
 					OutboundGroupTags: tc.OutboundGroupTags,
 					OutboundTag:       tc.OutboundTag,
@@ -358,6 +363,13 @@ func TestServiceTestRoute(t *testing.T) {
 			{Network: net.Network_UDP, Protocol: "bittorrent", OutboundTag: "blocked"},
 			{User: "example@example.com", OutboundTag: "out"},
 			{UserLevel: 42, OutboundTag: "out"},
+			{
+				UserLevel: 42, TargetDomain: "example.org",
+				SourceIPs:   [][]byte{{192, 0, 2, 1}, {192, 0, 2, 2}},
+				TargetIPs:   [][]byte{{192, 0, 2, 3}, {192, 0, 2, 4}},
+				LocalIPs:    [][]byte{{127, 0, 0, 1}, {127, 0, 0, 2}},
+				OutboundTag: "out",
+			},
 			{SourceIPs: [][]byte{{127, 0, 0, 1}}, Attributes: map[string]string{"attr": "value"}, OutboundTag: "out"},
 		}
 
@@ -393,8 +405,10 @@ func TestServiceTestRoute(t *testing.T) {
 				stat := &RoutingContext{ // Only a subset of stats is retrieved
 					SourceIPs:         tc.SourceIPs,
 					TargetIPs:         tc.TargetIPs,
+					LocalIPs:          tc.LocalIPs,
 					SourcePort:        tc.SourcePort,
 					TargetPort:        tc.TargetPort,
+					LocalPort:         tc.LocalPort,
 					TargetDomain:      tc.TargetDomain,
 					OutboundGroupTags: tc.OutboundGroupTags,
 					OutboundTag:       tc.OutboundTag,
@@ -404,8 +418,8 @@ func TestServiceTestRoute(t *testing.T) {
 				}
 				select { // Check that routing result has been published to statistics channel
 				case msg, received := <-sub:
-					if route, ok := msg.(routing.Route); received && ok {
-						if r := cmp.Diff(AsProtobufMessage(nil)(route), tc, cmpopts.IgnoreUnexported(RoutingContext{})); r != "" {
+					if route, ok := msg.(router.Route); received && ok {
+						if r := cmp.Diff(testRoute(tc), route, cmpopts.IgnoreUnexported(router.Context{})); r != "" {
 							t.Error(r)
 						}
 					} else {

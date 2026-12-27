@@ -39,7 +39,7 @@ func TestRegressionOutboundLeak(t *testing.T) {
 	websiteUplink, websiteDownlink := newLinkPair()
 
 	dispatch := func(ctx context.Context, dest net.Destination, link *buf.Link) error {
-		// Emulate DefaultDispatcher's context mutation while forwarding real data.
+		// Emulate Dispatcher's context mutation while forwarding real data.
 		ob := session.OutboundsFromContext(ctx)[0]
 		ob.Target = dest
 		return task.Run(ctx,

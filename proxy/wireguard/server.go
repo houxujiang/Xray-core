@@ -9,9 +9,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/policy"
 	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
@@ -35,7 +35,7 @@ type Server struct {
 	conf          *DeviceConfig
 	ctx           context.Context
 	policyManager *policy.Instance
-	dispatcher    routing.Dispatcher
+	dispatcher    *dispatcher.Dispatcher
 
 	tag             string
 	src             net.Destination
@@ -211,7 +211,7 @@ func (*Server) Network() []net.Network {
 }
 
 // Process implements proxy.Inbound.Process.
-func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Connection, dispatcher routing.Dispatcher) error {
+func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Connection, dispatcher *dispatcher.Dispatcher) error {
 	return nil
 }
 

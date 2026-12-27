@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"slices"
 
 	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/common/errors"
@@ -16,41 +17,17 @@ func (l *LeastPingStrategy) GetPrincipleTarget(strings []string) []string {
 	return []string{l.PickOutbound(strings)}
 }
 
-func (l *LeastPingStrategy) PickOutbound(strings []string) string {
+func (l *LeastPingStrategy) PickOutbound(candidates []string) string {
 	if l.observatory == nil {
 		errors.LogError(l.ctx, "observer is nil")
 		return ""
 	}
-	observeReport, err := l.observatory.GetObservation(l.ctx)
-	if err != nil {
-		errors.LogInfoInner(l.ctx, err, "cannot get observer report")
-		return ""
-	}
-	outboundsList := outboundList(strings)
-	if result, ok := observeReport.(*observatory.ObservationResult); ok {
-		status := result.Status
-		leastPing := int64(99999999)
-		selectedOutboundName := ""
-		for _, v := range status {
-			if outboundsList.contains(v.OutboundTag) && v.Alive && v.Delay < leastPing {
-				selectedOutboundName = v.OutboundTag
-				leastPing = v.Delay
-			}
-		}
-		return selectedOutboundName
-	}
-
-	// No way to understand observeReport
-	return ""
-}
-
-type outboundList []string
-
-func (o outboundList) contains(name string) bool {
-	for _, v := range o {
-		if v == name {
-			return true
+	leastPing := int64(99999999)
+	selected := ""
+	for _, v := range l.observatory.GetObservation().Status {
+		if v.Alive && v.Delay < leastPing && slices.Contains(candidates, v.OutboundTag) {
+			selected, leastPing = v.OutboundTag, v.Delay
 		}
 	}
-	return false
+	return selected
 }

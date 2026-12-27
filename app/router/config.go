@@ -7,7 +7,6 @@ import (
 
 	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/app/outbound"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/errors"
 )
 
@@ -27,7 +26,7 @@ func (r *Rule) GetTag() (string, error) {
 }
 
 // Apply checks rule matching of current routing context.
-func (r *Rule) Apply(ctx routing.Context) bool {
+func (r *Rule) Apply(ctx *Context) bool {
 	return r.Condition.Apply(ctx)
 }
 
@@ -153,7 +152,7 @@ func (br *BalancingRule) Build(ctx context.Context, ohm outbound.Manager, observ
 	case "roundrobin":
 		return &Balancer{
 			selectors:   br.OutboundSelector,
-			strategy:    &RoundRobinStrategy{ctx: ctx, observatory: fallbackObserver},
+			strategy:    &RoundRobinStrategy{observatory: fallbackObserver},
 			fallbackTag: br.FallbackTag,
 			ohm:         ohm,
 		}, nil
@@ -182,7 +181,7 @@ func (br *BalancingRule) Build(ctx context.Context, ohm outbound.Manager, observ
 			selectors:   br.OutboundSelector,
 			ohm:         ohm,
 			fallbackTag: br.FallbackTag,
-			strategy:    &RandomStrategy{ctx: ctx, observatory: fallbackObserver},
+			strategy:    &RandomStrategy{observatory: fallbackObserver},
 		}, nil
 	default:
 		return nil, errors.New("unrecognized balancer type")

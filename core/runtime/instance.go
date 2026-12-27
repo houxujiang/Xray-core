@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/xtls/xray-core/app/dispatcher"
 	dnstypes "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/log"
 	"github.com/xtls/xray-core/app/observatory"
@@ -12,7 +13,6 @@ import (
 	"github.com/xtls/xray-core/app/proxyman/inbound"
 	"github.com/xtls/xray-core/app/proxyman/outbound"
 	"github.com/xtls/xray-core/app/router"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
@@ -33,7 +33,7 @@ type Instance struct {
 
 	Inbound     *inbound.Manager
 	Outbound    *outbound.Manager
-	Dispatcher  routing.Dispatcher
+	Dispatcher  *dispatcher.Dispatcher
 	Router      *router.Router
 	Policy      *policy.Instance
 	Stats       *stats.Instance

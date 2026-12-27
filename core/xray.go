@@ -13,6 +13,7 @@ import (
 	"github.com/xtls/xray-core/app/metrics"
 	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/app/observatory/burst"
+	"github.com/xtls/xray-core/app/observatory/standard"
 	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/app/proxyman/inbound"
@@ -223,12 +224,10 @@ func initInstanceWithConfig(s *Instance, apps appConfig, config *Config) error {
 	if err != nil {
 		return err
 	}
-	var dispatch *dispatcher.DefaultDispatcher
 	if apps.dispatcher != nil {
-		dispatch = new(dispatcher.DefaultDispatcher)
-		s.Dispatcher = dispatch
+		s.Dispatcher = new(dispatcher.Dispatcher)
 	}
-	if dispatch == nil && (apps.router != nil || apps.observer != nil || apps.burst != nil) {
+	if s.Dispatcher == nil && (apps.router != nil || apps.observer != nil || apps.burst != nil) {
 		return errors.New("routing and observatory configuration require a dispatcher")
 	}
 
@@ -245,7 +244,7 @@ func initInstanceWithConfig(s *Instance, apps appConfig, config *Config) error {
 
 	var observers []common.Runnable
 	if apps.observer != nil {
-		component := observatory.New(ctx, apps.observer, s.Outbound, s.Dispatcher)
+		component := standard.New(ctx, apps.observer, s.Outbound, s.Dispatcher)
 		s.Observatory = component
 		observers = append(observers, component)
 	}
@@ -265,9 +264,9 @@ func initInstanceWithConfig(s *Instance, apps appConfig, config *Config) error {
 			return err
 		}
 	}
-	if dispatch != nil {
-		dispatch.Init(s.Outbound, s.Router, s.Policy, s.Stats, s.FakeDNS)
-		s.AddComponents(dispatch)
+	if s.Dispatcher != nil {
+		s.Dispatcher.Init(s.Outbound, s.Router, s.Policy, s.Stats, s.FakeDNS)
+		s.AddComponents(s.Dispatcher)
 	}
 
 	s.AddComponents(s.Outbound)

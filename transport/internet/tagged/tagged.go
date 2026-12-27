@@ -3,18 +3,14 @@ package tagged
 import (
 	"context"
 
-	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
 	"github.com/xtls/xray-core/common/session"
 )
 
-type DialFunc func(ctx context.Context, dispatcher routing.Dispatcher, dest net.Destination, tag string) (net.Conn, error)
-
-var Dialer DialFunc = DialTaggedOutbound
-
-func DialTaggedOutbound(ctx context.Context, dispatcher routing.Dispatcher, dest net.Destination, tag string) (net.Conn, error) {
+func DialTaggedOutbound(ctx context.Context, dispatcher *dispatcher.Dispatcher, dest net.Destination, tag string) (net.Conn, error) {
 	if dispatcher == nil {
 		return nil, errors.New("dispatcher is required for tagged dialing")
 	}

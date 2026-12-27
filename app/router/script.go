@@ -3,8 +3,7 @@ package router
 import (
 	"time"
 
-	"github.com/xtls/xray-core/app/dns"
-	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/app/dns/luadns"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/geodata"
@@ -36,7 +35,8 @@ func (e *scriptEngine) start(router *Router) error {
 			geodata.RegisterLua(L)
 			log.RegisterLua(L)
 			router.RegisterLua(L)
-			dns.RegisterLua(L, router.dns)
+			servers, _ := router.dns.(luadns.Servers)
+			luadns.Register(L, router.dns, servers)
 		},
 		func(L *lua.LState) error {
 			if L.GetGlobal("HandleRoute").Type() != lua.LTFunction {
@@ -59,7 +59,7 @@ func (e *scriptEngine) close() {
 	}
 }
 
-func (e *scriptEngine) pickRoute(ctx routing.Context) (routing.Route, error) {
+func (e *scriptEngine) pickRoute(ctx *Context) (Route, error) {
 	var outboundTag, ruleTag string
 	var routeErr error
 
@@ -70,15 +70,15 @@ func (e *scriptEngine) pickRoute(ctx routing.Context) (routing.Route, error) {
 		outboundTag, ruleTag, routeErr = readLuaRouteResult(L)
 		return nil
 	}); err != nil {
-		return nil, err
+		return Route{}, err
 	}
 
 	if routeErr != nil {
-		return nil, routeErr
+		return Route{}, routeErr
 	}
 	if outboundTag == "" {
-		return nil, common.ErrNoClue
+		return Route{}, common.ErrNoClue
 	}
 
-	return &Route{Context: ctx, outboundTag: outboundTag, ruleTag: ruleTag}, nil
+	return Route{Context: ctx, OutboundTag: outboundTag, RuleTag: ruleTag}, nil
 }

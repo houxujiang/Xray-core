@@ -2,6 +2,7 @@ package dns_test
 
 import (
 	"context"
+	"net/url"
 	"testing"
 	"time"
 
@@ -170,6 +171,28 @@ func TestUDPServerSubnet(t *testing.T) {
 
 	if r := cmp.Diff(ips, []net.IP{{8, 8, 4, 4}}); r != "" {
 		t.Fatal(r)
+	}
+}
+
+func TestLocalUDPWithoutDispatcher(t *testing.T) {
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IP{127, 0, 0, 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &dns.Server{PacketConn: conn, Handler: &staticHandler{}}
+	defer server.Shutdown()
+	go server.ActivateAndServe()
+
+	client, err := NewUDPNameServer(&url.URL{Scheme: "udp+local", Host: conn.LocalAddr().String()}, nil, true, false, false, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	ips, _, err := client.QueryIP(ctx, "google.com", feature_dns.IPOption{IPv4Enable: true})
+	if err != nil || len(ips) != 1 || ips[0].String() != "8.8.8.8" {
+		t.Fatalf("local DNS response: %v, %v", ips, err)
 	}
 }
 

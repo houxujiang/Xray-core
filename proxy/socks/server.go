@@ -7,15 +7,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/policy"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
-	udp_proto "github.com/xtls/xray-core/common/protocol/udp"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/proxy"
@@ -59,7 +58,7 @@ func (s *Server) Network() []net.Network {
 }
 
 // Process implements proxy.Inbound.
-func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Connection, dispatcher routing.Dispatcher) error {
+func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Connection, dispatcher *dispatcher.Dispatcher) error {
 	inbound := session.InboundFromContext(ctx)
 	inbound.Name = "socks"
 	inbound.CanSpliceCopy = 2
@@ -90,7 +89,7 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 	}
 }
 
-func (s *Server) processTCP(ctx context.Context, conn stat.Connection, dispatcher routing.Dispatcher, firstbyte []byte) error {
+func (s *Server) processTCP(ctx context.Context, conn stat.Connection, dispatcher *dispatcher.Dispatcher, firstbyte []byte) error {
 	plcy := s.policy()
 	if err := conn.SetReadDeadline(time.Now().Add(plcy.Timeouts.Handshake)); err != nil {
 		errors.LogInfoInner(ctx, err, "failed to set deadline")
@@ -189,36 +188,41 @@ func (s *Server) processTCP(ctx context.Context, conn stat.Connection, dispatche
 	return nil
 }
 
-func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dispatcher routing.Dispatcher) error {
-	udpServer := routing.NewUDPDispatcher(dispatcher, func(ctx context.Context, packet *udp_proto.Packet) {
-		payload := packet.Payload
-		errors.LogDebug(ctx, "writing back UDP response with ", payload.Len(), " bytes")
+func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dispatcher *dispatcher.Dispatcher) error {
+	udpServer := dispatcher.NewUDPDispatcher(0)
+	go func() {
+		for packet := range udpServer.Responses() {
+			ctx := packet.Ctx
 
-		request := protocol.RequestHeaderFromContext(ctx)
-		if request == nil {
-			payload.Release()
-			return
-		}
+			payload := packet.Payload
+			errors.LogDebug(ctx, "writing back UDP response with ", payload.Len(), " bytes")
 
-		if payload.UDP != nil {
-			request = &protocol.RequestHeader{
-				User:    request.User,
-				Address: payload.UDP.Address,
-				Port:    payload.UDP.Port,
+			request := protocol.RequestHeaderFromContext(ctx)
+			if request == nil {
+				payload.Release()
+				continue
 			}
+
+			if payload.UDP != nil {
+				request = &protocol.RequestHeader{
+					User:    request.User,
+					Address: payload.UDP.Address,
+					Port:    payload.UDP.Port,
+				}
+			}
+
+			udpMessage, err := EncodeUDPPacket(request, payload.Bytes())
+			payload.Release()
+
+			if err != nil {
+				errors.LogWarningInner(ctx, err, "failed to write UDP response")
+				continue
+			}
+
+			conn.Write(udpMessage.Bytes())
+			udpMessage.Release()
 		}
-
-		udpMessage, err := EncodeUDPPacket(request, payload.Bytes())
-		payload.Release()
-
-		if err != nil {
-			errors.LogWarningInner(ctx, err, "failed to write UDP response")
-			return
-		}
-
-		conn.Write(udpMessage.Bytes())
-		udpMessage.Release()
-	})
+	}()
 	defer udpServer.Close()
 
 	inbound := session.InboundFromContext(ctx)

@@ -7,12 +7,12 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/utils"
+	"github.com/xtls/xray-core/testing/dispatchtest"
 )
 
 // stackConn is a TCP connection as the stack hands it over: it is its own buf.Writer.
@@ -37,22 +37,21 @@ func (c *stackConn) RemoteAddr() net.Addr {
 	return &net.TCPAddr{IP: net.IP{10, 0, 0, 2}, Port: 1234}
 }
 
-// closingDispatcher does what an outbound does when the other side has no more to send.
-type closingDispatcher struct {
-	routing.Dispatcher
+// closingOutbound does what an outbound does when the other side has no more to send.
+type closingOutbound struct {
+	dispatchtest.Handler
 	conn   *stackConn
 	closed int32
 }
 
-func (d *closingDispatcher) DispatchLink(_ context.Context, _ net.Destination, link *buf.Link) error {
+func (d *closingOutbound) Dispatch(_ context.Context, link *buf.Link) {
 	common.Close(link.Writer)
 	d.closed = d.conn.closed.Load()
-	return nil
 }
 
 func TestServerKeepsConnectionOpenWhenWriterCloses(t *testing.T) {
 	conn := &stackConn{}
-	dispatcher := &closingDispatcher{conn: conn}
+	dispatcher := &closingOutbound{conn: conn}
 	users := &utils.TypedSyncMap[[32]byte, *protocol.MemoryUser]{}
 	userCtx, userCancel := context.WithCancel(context.Background())
 	defer userCancel()
@@ -64,7 +63,7 @@ func TestServerKeepsConnectionOpenWhenWriterCloses(t *testing.T) {
 			Cancel:     userCancel,
 		},
 	})
-	s := &Server{ctx: context.Background(), dispatcher: dispatcher, users: users}
+	s := &Server{ctx: context.Background(), dispatcher: dispatchtest.New(t, dispatcher), users: users}
 	s.HandleConnection(conn, net.TCPDestination(net.ParseAddress("192.0.2.1"), 443))
 
 	if dispatcher.closed != 0 {

@@ -206,12 +206,8 @@ func (p *MetricsHandler) observatoryStatus() interface{} {
 		return nil
 	}
 	resp := map[string]*observatory.OutboundStatus{}
-	if o, err := p.observer.GetObservation(p.ctx); err != nil {
-		return err
-	} else {
-		for _, x := range o.(*observatory.ObservationResult).GetStatus() {
-			resp[x.OutboundTag] = x
-		}
+	for _, x := range p.observer.GetObservation().Status {
+		resp[x.OutboundTag] = x
 	}
 	return resp
 }

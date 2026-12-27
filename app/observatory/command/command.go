@@ -17,14 +17,7 @@ type service struct {
 }
 
 func (s *service) GetOutboundStatus(ctx context.Context, request *GetOutboundStatusRequest) (*GetOutboundStatusResponse, error) {
-	resp, err := s.observatory.GetObservation(ctx)
-	if err != nil {
-		return nil, err
-	}
-	retdata := resp.(*observatory.ObservationResult)
-	return &GetOutboundStatusResponse{
-		Status: retdata,
-	}, nil
+	return &GetOutboundStatusResponse{Status: s.observatory.GetObservation()}, nil
 }
 
 func (s *service) Register(server *grpc.Server) {

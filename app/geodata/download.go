@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/http2"
 	"github.com/xtls/xray-core/common/net"
@@ -61,23 +61,20 @@ func (c *idleConn) Write(b []byte) (int, error) {
 	return c.Conn.Write(b)
 }
 
-func newDownloader(ctx context.Context, dispatcher routing.Dispatcher, outbound string) *downloader {
+func newDownloader(ctx context.Context, dispatcher *dispatcher.Dispatcher, outbound string) *downloader {
 	return &downloader{
 		ctx:         ctx,
 		httpsClient: newClient(dispatcher, outbound),
 	}
 }
 
-func newClient(dispatcher routing.Dispatcher, outbound string) *http.Client {
+func newClient(dispatcher *dispatcher.Dispatcher, outbound string) *http.Client {
 	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
-		if tagged.Dialer == nil {
-			return nil, errors.New("tagged dialer is not initialized")
-		}
 		dest, err := net.ParseDestination(network + ":" + address)
 		if err != nil {
 			return nil, errors.New("cannot understand address").Base(err)
 		}
-		conn, err := tagged.Dialer(ctx, dispatcher, dest, outbound)
+		conn, err := tagged.DialTaggedOutbound(ctx, dispatcher, dest, outbound)
 		if err != nil {
 			return nil, errors.New("cannot dial remote address ", dest).Base(err)
 		}

@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/policy"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	c "github.com/xtls/xray-core/common/ctx"
@@ -13,7 +13,6 @@ import (
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
-	udp_proto "github.com/xtls/xray-core/common/protocol/udp"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/common/task"
@@ -84,7 +83,7 @@ func (s *Server) Network() []net.Network {
 	return list
 }
 
-func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Connection, dispatcher routing.Dispatcher) error {
+func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Connection, dispatcher *dispatcher.Dispatcher) error {
 	inbound := session.InboundFromContext(ctx)
 	inbound.Name = "shadowsocks"
 	inbound.CanSpliceCopy = 3
@@ -99,33 +98,38 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 	}
 }
 
-func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dispatcher routing.Dispatcher) error {
-	udpServer := routing.NewUDPDispatcher(dispatcher, func(ctx context.Context, packet *udp_proto.Packet) {
-		request := protocol.RequestHeaderFromContext(ctx)
-		payload := packet.Payload
-		if request == nil {
-			payload.Release()
-			return
-		}
+func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dispatcher *dispatcher.Dispatcher) error {
+	udpServer := dispatcher.NewUDPDispatcher(0)
+	go func() {
+		for packet := range udpServer.Responses() {
+			ctx := packet.Ctx
 
-		if payload.UDP != nil {
-			request = &protocol.RequestHeader{
-				User:    request.User,
-				Address: payload.UDP.Address,
-				Port:    payload.UDP.Port,
+			request := protocol.RequestHeaderFromContext(ctx)
+			payload := packet.Payload
+			if request == nil {
+				payload.Release()
+				continue
 			}
-		}
 
-		data, err := EncodeUDPPacket(request, payload.Bytes())
-		payload.Release()
-		if err != nil {
-			errors.LogWarningInner(ctx, err, "failed to encode UDP packet")
-			return
-		}
+			if payload.UDP != nil {
+				request = &protocol.RequestHeader{
+					User:    request.User,
+					Address: payload.UDP.Address,
+					Port:    payload.UDP.Port,
+				}
+			}
 
-		conn.Write(data.Bytes())
-		data.Release()
-	})
+			data, err := EncodeUDPPacket(request, payload.Bytes())
+			payload.Release()
+			if err != nil {
+				errors.LogWarningInner(ctx, err, "failed to encode UDP packet")
+				continue
+			}
+
+			conn.Write(data.Bytes())
+			data.Release()
+		}
+	}()
 	defer udpServer.Close()
 
 	inbound := session.InboundFromContext(ctx)
@@ -202,7 +206,7 @@ func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dis
 	return nil
 }
 
-func (s *Server) handleConnection(ctx context.Context, conn stat.Connection, dispatcher routing.Dispatcher) error {
+func (s *Server) handleConnection(ctx context.Context, conn stat.Connection, dispatcher *dispatcher.Dispatcher) error {
 	sessionPolicy := s.policyManager.ForLevel(0)
 	if err := conn.SetReadDeadline(time.Now().Add(sessionPolicy.Timeouts.Handshake)); err != nil {
 		return errors.New("unable to set read deadline").Base(err)

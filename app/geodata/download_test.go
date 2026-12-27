@@ -109,7 +109,7 @@ func TestProtobufConfigValidation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = New(context.Background(), config.(*Config), new(dispatcher.DefaultDispatcher))
+			_, err = New(context.Background(), config.(*Config), new(dispatcher.Dispatcher))
 			if tc.wantError == "" {
 				if err != nil {
 					t.Fatal(err)

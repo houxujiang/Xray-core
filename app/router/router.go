@@ -9,7 +9,6 @@ import (
 	"github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/app/outbound"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/serial"
@@ -29,12 +28,12 @@ type Router struct {
 	mu       sync.Mutex
 }
 
-// Route is an implementation of routing.Route.
+// Route records the selected outbound and the rule that matched.
 type Route struct {
-	routing.Context
-	outboundGroupTags []string
-	outboundTag       string
-	ruleTag           string
+	*Context
+	OutboundGroupTags []string
+	OutboundTag       string
+	RuleTag           string
 }
 
 // Init initializes the Router.
@@ -58,9 +57,9 @@ func (r *Router) Init(ctx context.Context, config *Config, d dns.Client, ohm out
 	return r.ReloadRules(config, false)
 }
 
-func (r *Router) PickRoute(ctx routing.Context) (routing.Route, error) {
+func (r *Router) PickRoute(ctx *Context) (Route, error) {
 	if r.rules.Load() == nil {
-		return nil, common.ErrNoClue
+		return Route{}, common.ErrNoClue
 	}
 	if r.script != nil {
 		return r.script.pickRoute(ctx)
@@ -69,16 +68,16 @@ func (r *Router) PickRoute(ctx routing.Context) (routing.Route, error) {
 	originalCtx := ctx
 	rule, ctx, err := r.pickRouteInternal(ctx)
 	if err != nil {
-		return nil, err
+		return Route{}, err
 	}
 	tag, err := rule.GetTag()
 	if err != nil {
-		return nil, err
+		return Route{}, err
 	}
 	if rule.Webhook != nil {
 		rule.Webhook.Fire(originalCtx, tag)
 	}
-	return &Route{Context: ctx, outboundTag: tag, ruleTag: rule.RuleTag}, nil
+	return Route{Context: ctx, OutboundTag: tag, RuleTag: rule.RuleTag}, nil
 }
 
 func (r *Router) AddRule(config *serial.TypedMessage, shouldAppend bool) error {
@@ -192,29 +191,29 @@ func (r *Router) RemoveRule(tag string) error {
 	return nil
 }
 
-func (r *Router) ListRule() []routing.Route {
+func (r *Router) ListRule() []Route {
 	if r.rules.Load() == nil {
 		return nil
 	}
 	rules := *r.rules.Load()
-	ruleList := make([]routing.Route, 0, len(rules))
+	ruleList := make([]Route, 0, len(rules))
 	for _, rule := range rules {
-		ruleList = append(ruleList, &Route{
-			outboundTag: rule.Tag,
-			ruleTag:     rule.RuleTag,
+		ruleList = append(ruleList, Route{
+			OutboundTag: rule.Tag,
+			RuleTag:     rule.RuleTag,
 		})
 	}
 	return ruleList
 }
 
-func (r *Router) pickRouteInternal(ctx routing.Context) (*Rule, routing.Context, error) {
+func (r *Router) pickRouteInternal(ctx *Context) (*Rule, *Context, error) {
 	// SkipDNSResolve is set from DNS module.
 	// the DOH remote server maybe a domain name,
 	// this prevents cycle resolving dead loop
-	skipDNSResolve := ctx.GetSkipDNSResolve()
+	skipDNSResolve := ctx.SkipDNSResolve
 
 	if r.domainStrategy == Config_IpOnDemand && !skipDNSResolve {
-		ctx = contextWithDNSClient(r.ctx, ctx, r.dns)
+		ctx = r.withDNS(ctx)
 	}
 
 	rules := *r.rules.Load()
@@ -225,11 +224,11 @@ func (r *Router) pickRouteInternal(ctx routing.Context) (*Rule, routing.Context,
 		}
 	}
 
-	if r.domainStrategy != Config_IpIfNonMatch || len(ctx.GetTargetDomain()) == 0 || skipDNSResolve {
+	if r.domainStrategy != Config_IpIfNonMatch || len(ctx.TargetDomain) == 0 || skipDNSResolve {
 		return nil, ctx, common.ErrNoClue
 	}
 
-	ctx = contextWithDNSClient(r.ctx, ctx, r.dns)
+	ctx = r.withDNS(ctx)
 
 	// Try applying rules again if we have IPs.
 	for _, rule := range rules {
@@ -271,20 +270,6 @@ func (r *Router) Close() error {
 		closeWebhooks(*rules)
 	}
 	return nil
-}
-
-// GetOutboundGroupTags implements routing.Route.
-func (r *Route) GetOutboundGroupTags() []string {
-	return r.outboundGroupTags
-}
-
-// GetOutboundTag implements routing.Route.
-func (r *Route) GetOutboundTag() string {
-	return r.outboundTag
-}
-
-func (r *Route) GetRuleTag() string {
-	return r.ruleTag
 }
 
 // Enabled reports whether routing was configured.

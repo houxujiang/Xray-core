@@ -3,107 +3,92 @@ package command
 import (
 	"strings"
 
-	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/common/net"
 )
 
-// routingContext is an wrapper of protobuf RoutingContext as implementation of routing.Context and routing.Route.
-type routingContext struct {
-	*RoutingContext
+func AsRoutingContext(r *RoutingContext) *router.Context {
+	return &router.Context{
+		InboundTag: r.InboundTag,
+		Network:    r.Network,
+		IPs: &router.IPs{
+			Source: mapBytesToIPs(r.SourceIPs),
+			Target: mapBytesToIPs(r.TargetIPs),
+			Local:  mapBytesToIPs(r.LocalIPs),
+		},
+		SourcePort:   net.Port(r.SourcePort),
+		TargetPort:   net.Port(r.TargetPort),
+		LocalPort:    net.Port(r.LocalPort),
+		TargetDomain: r.TargetDomain,
+		Protocol:     r.Protocol,
+		User:         r.User,
+		UserLevel:    uint16(r.UserLevel),
+		Attributes:   r.Attributes,
+		VlessRoute:   net.Port(r.VlessRoute),
+	}
 }
 
-func (c routingContext) GetSourceIPs() []net.IP {
-	return mapBytesToIPs(c.RoutingContext.GetSourceIPs())
-}
+type routeFields []string
 
-func (c routingContext) GetSourcePort() net.Port {
-	return net.Port(c.RoutingContext.GetSourcePort())
-}
-
-func (c routingContext) GetTargetIPs() []net.IP {
-	return mapBytesToIPs(c.RoutingContext.GetTargetIPs())
-}
-
-func (c routingContext) GetTargetPort() net.Port {
-	return net.Port(c.RoutingContext.GetTargetPort())
-}
-
-func (c routingContext) GetLocalIPs() []net.IP {
-	return mapBytesToIPs(c.RoutingContext.GetLocalIPs())
-}
-
-func (c routingContext) GetLocalPort() net.Port {
-	return net.Port(c.RoutingContext.GetLocalPort())
-}
-
-func (c routingContext) GetVlessRoute() net.Port {
-	return net.Port(c.RoutingContext.GetVlessRoute())
-}
-
-func (c routingContext) GetUserLevel() uint16 {
-	return uint16(c.RoutingContext.GetUserLevel())
-}
-
-func (c routingContext) GetRuleTag() string {
-	return ""
-}
-
-// GetSkipDNSResolve implements routing.Context.
-// The protobuf RoutingContext has no skip flag, so API contexts use false.
-func (c routingContext) GetSkipDNSResolve() bool {
-	return false
-}
-
-// AsRoutingContext converts a protobuf RoutingContext into an implementation of routing.Context.
-func AsRoutingContext(r *RoutingContext) routing.Context {
-	return routingContext{r}
-}
-
-// AsRoutingRoute converts a protobuf RoutingContext into an implementation of routing.Route.
-func AsRoutingRoute(r *RoutingContext) routing.Route {
-	return routingContext{r}
-}
-
-var fieldMap = map[string]func(*RoutingContext, routing.Route){
-	"inbound":        func(s *RoutingContext, r routing.Route) { s.InboundTag = r.GetInboundTag() },
-	"network":        func(s *RoutingContext, r routing.Route) { s.Network = r.GetNetwork() },
-	"ip_source":      func(s *RoutingContext, r routing.Route) { s.SourceIPs = mapIPsToBytes(r.GetSourceIPs()) },
-	"ip_target":      func(s *RoutingContext, r routing.Route) { s.TargetIPs = mapIPsToBytes(r.GetTargetIPs()) },
-	"ip_local":       func(s *RoutingContext, r routing.Route) { s.LocalIPs = mapIPsToBytes(r.GetLocalIPs()) },
-	"port_source":    func(s *RoutingContext, r routing.Route) { s.SourcePort = uint32(r.GetSourcePort()) },
-	"port_target":    func(s *RoutingContext, r routing.Route) { s.TargetPort = uint32(r.GetTargetPort()) },
-	"port_local":     func(s *RoutingContext, r routing.Route) { s.LocalPort = uint32(r.GetLocalPort()) },
-	"user_level":     func(s *RoutingContext, r routing.Route) { s.UserLevel = uint32(r.GetUserLevel()) },
-	"domain":         func(s *RoutingContext, r routing.Route) { s.TargetDomain = r.GetTargetDomain() },
-	"protocol":       func(s *RoutingContext, r routing.Route) { s.Protocol = r.GetProtocol() },
-	"user":           func(s *RoutingContext, r routing.Route) { s.User = r.GetUser() },
-	"attributes":     func(s *RoutingContext, r routing.Route) { s.Attributes = r.GetAttributes() },
-	"outbound_group": func(s *RoutingContext, r routing.Route) { s.OutboundGroupTags = r.GetOutboundGroupTags() },
-	"outbound":       func(s *RoutingContext, r routing.Route) { s.OutboundTag = r.GetOutboundTag() },
-}
-
-// AsProtobufMessage takes selectors of fields and returns a function to convert routing.Route to protobuf RoutingContext.
-func AsProtobufMessage(fieldSelectors []string) func(routing.Route) *RoutingContext {
-	initializers := []func(*RoutingContext, routing.Route){}
-	for field, init := range fieldMap {
-		if len(fieldSelectors) == 0 { // If selectors not set, retrieve all fields
-			initializers = append(initializers, init)
-			continue
-		}
-		for _, selector := range fieldSelectors {
-			if strings.HasPrefix(field, selector) {
-				initializers = append(initializers, init)
+// Resolve prefixes once per subscription, including overlapping selectors.
+func selectFields(prefixes []string) routeFields {
+	all := routeFields{
+		"inbound", "network", "ip_source", "ip_target", "ip_local",
+		"port_source", "port_target", "port_local", "user_level", "domain",
+		"protocol", "user", "attributes", "outbound_group", "outbound",
+	}
+	if len(prefixes) == 0 {
+		return all
+	}
+	selected := all[:0]
+	for _, field := range all {
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(field, prefix) {
+				selected = append(selected, field)
 				break
 			}
 		}
 	}
-	return func(ctx routing.Route) *RoutingContext {
-		message := new(RoutingContext)
-		for _, init := range initializers {
-			init(message, ctx)
+	return selected
+}
+
+func (fields routeFields) message(r router.Route) *RoutingContext {
+	s := new(RoutingContext)
+	for _, field := range fields {
+		switch field {
+		case "inbound":
+			s.InboundTag = r.InboundTag
+		case "network":
+			s.Network = r.Network
+		case "ip_source":
+			s.SourceIPs = mapIPsToBytes(r.GetSourceIPs())
+		case "ip_target":
+			s.TargetIPs = mapIPsToBytes(r.GetTargetIPs())
+		case "ip_local":
+			s.LocalIPs = mapIPsToBytes(r.GetLocalIPs())
+		case "port_source":
+			s.SourcePort = uint32(r.SourcePort)
+		case "port_target":
+			s.TargetPort = uint32(r.TargetPort)
+		case "port_local":
+			s.LocalPort = uint32(r.LocalPort)
+		case "user_level":
+			s.UserLevel = uint32(r.UserLevel)
+		case "domain":
+			s.TargetDomain = r.TargetDomain
+		case "protocol":
+			s.Protocol = r.Protocol
+		case "user":
+			s.User = r.User
+		case "attributes":
+			s.Attributes = r.Attributes
+		case "outbound_group":
+			s.OutboundGroupTags = r.OutboundGroupTags
+		case "outbound":
+			s.OutboundTag = r.OutboundTag
 		}
-		return message
 	}
+	return s
 }
 
 func mapBytesToIPs(bytes [][]byte) []net.IP {

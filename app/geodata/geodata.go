@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/robfig/cron/v3"
-	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/common/errors"
 	commongeodata "github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/platform/filesystem"
@@ -25,7 +25,7 @@ type Instance struct {
 	running bool
 }
 
-func New(ctx context.Context, config *Config, dispatcher routing.Dispatcher) (*Instance, error) {
+func New(ctx context.Context, config *Config, dispatcher *dispatcher.Dispatcher) (*Instance, error) {
 	if config.Cron == "" {
 		return &Instance{}, nil
 	}

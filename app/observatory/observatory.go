@@ -1,13 +1,8 @@
 package observatory
 
-import (
-	"context"
-
-	"google.golang.org/protobuf/proto"
-)
-
+// Observatory supplies a read-only snapshot of outbound health.
 type Observatory interface {
-	GetObservation(ctx context.Context) (proto.Message, error)
+	GetObservation() *ObservationResult
 }
 
 type BurstObservatory interface {

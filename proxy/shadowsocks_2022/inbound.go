@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/policy"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/antireplay"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -72,7 +72,7 @@ func (i *Inbound) Network() []net.Network {
 	return i.networks
 }
 
-func (i *Inbound) Process(ctx context.Context, network net.Network, connection stat.Connection, dispatcher routing.Dispatcher) error {
+func (i *Inbound) Process(ctx context.Context, network net.Network, connection stat.Connection, dispatcher *dispatcher.Dispatcher) error {
 	inbound := session.InboundFromContext(ctx)
 	inbound.Name = "shadowsocks-2022"
 	inbound.CanSpliceCopy = 3
@@ -84,7 +84,7 @@ func (i *Inbound) Process(ctx context.Context, network net.Network, connection s
 	return i.processUDP(ctx, connection, dispatcher)
 }
 
-func (i *Inbound) processTCP(ctx context.Context, conn net.Conn, dispatcher routing.Dispatcher) error {
+func (i *Inbound) processTCP(ctx context.Context, conn net.Conn, dispatcher *dispatcher.Dispatcher) error {
 	defer conn.Close()
 
 	sessionPolicy := i.policyManager.ForLevel(0)
@@ -140,7 +140,7 @@ func (i *Inbound) processTCP(ctx context.Context, conn net.Conn, dispatcher rout
 	return TransportTCP(ctx, i.policyManager.ForLevel(uint32(i.user.Level)), reader, writer, link)
 }
 
-func (i *Inbound) processUDP(ctx context.Context, conn stat.Connection, dispatcher routing.Dispatcher) error {
+func (i *Inbound) processUDP(ctx context.Context, conn stat.Connection, dispatcher *dispatcher.Dispatcher) error {
 	reader := buf.NewPacketReader(conn)
 	for {
 		mb, err := reader.ReadMultiBuffer()

@@ -117,3 +117,12 @@ func New() *Client {
 		r: r,
 	}
 }
+
+func (*Client) ServerIDs() []string { return []string{"localhost"} }
+
+func (c *Client) QueryServer(ctx context.Context, index int, domain string, option dns.IPOption) ([]net.IP, uint32, error) {
+	if index != 0 {
+		return nil, 0, errors.New("invalid local DNS server index: ", index)
+	}
+	return c.LookupIP(ctx, domain, option)
+}

@@ -9,16 +9,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/xtls/xray-core/app/dispatcher"
 	dns_feature "github.com/xtls/xray-core/app/dns/types"
-	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol/dns"
-	udp_proto "github.com/xtls/xray-core/common/protocol/udp"
 	"github.com/xtls/xray-core/common/task"
-	"github.com/xtls/xray-core/transport/internet"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -28,7 +26,8 @@ type ClassicNameServer struct {
 	cacheController *CacheController
 	address         *net.Destination
 	requests        map[uint16]*udpDnsRequest
-	udpServer       *routing.UDPDispatcher
+	udpServer       *dispatcher.UDPDispatcher
+	readerDone      chan struct{}
 	requestsCleanup *task.Periodic
 	reqID           uint32
 	clientIP        net.IP
@@ -40,7 +39,11 @@ type udpDnsRequest struct {
 }
 
 // NewClassicNameServer creates udp server object for remote resolving.
-func NewClassicNameServer(address net.Destination, dispatcher routing.Dispatcher, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) *ClassicNameServer {
+func NewClassicNameServer(address net.Destination, dispatcher *dispatcher.Dispatcher, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) *ClassicNameServer {
+	return newClassicNameServer(address, dispatcher.NewUDPDispatcher(0), disableCache, serveStale, serveExpiredTTL, clientIP)
+}
+
+func newClassicNameServer(address net.Destination, server *dispatcher.UDPDispatcher, disableCache, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) *ClassicNameServer {
 	// default to 53 if unspecific
 	if address.Port == 0 {
 		address.Port = net.Port(53)
@@ -50,13 +53,13 @@ func NewClassicNameServer(address net.Destination, dispatcher routing.Dispatcher
 		cacheController: NewCacheController(strings.ToUpper(address.String()), disableCache, serveStale, serveExpiredTTL),
 		address:         &address,
 		requests:        make(map[uint16]*udpDnsRequest),
+		udpServer:       server,
 		clientIP:        clientIP,
 	}
 	s.requestsCleanup = &task.Periodic{
 		Interval: time.Minute,
 		Execute:  s.RequestsCleanup,
 	}
-	s.udpServer = routing.NewUDPDispatcher(dispatcher, s.HandleResponse)
 
 	errors.LogInfo(context.Background(), "DNS: created UDP client initialized for ", address.NetAddr())
 	return s
@@ -64,11 +67,19 @@ func NewClassicNameServer(address net.Destination, dispatcher routing.Dispatcher
 
 // Close implements common.Closable.
 func (s *ClassicNameServer) Close() error {
-	return errors.Combine(s.udpServer.Close(), s.requestsCleanup.Close(), s.cacheController.Close())
+	s.Lock()
+	s.requests = nil
+	done := s.readerDone
+	s.Unlock()
+	err := s.udpServer.Close()
+	if done != nil {
+		<-done
+	}
+	return errors.Combine(err, s.requestsCleanup.Close(), s.cacheController.Close())
 }
 
 // NewUDPNameServer creates a UDP DNS client from a URL.
-func NewUDPNameServer(url *url.URL, dispatcher routing.Dispatcher, local bool, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) (*ClassicNameServer, error) {
+func NewUDPNameServer(url *url.URL, d *dispatcher.Dispatcher, local bool, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) (*ClassicNameServer, error) {
 	if url.Hostname() == "" {
 		return nil, errors.New("missing UDP nameserver host")
 	}
@@ -79,32 +90,17 @@ func NewUDPNameServer(url *url.URL, dispatcher routing.Dispatcher, local bool, d
 			return nil, err
 		}
 	}
+	var server *dispatcher.UDPDispatcher
 	if local {
-		dispatcher = &localUDPDispatcher{dispatcher}
+		server = dispatcher.NewLocalUDPDispatcher()
+	} else {
+		server = d.NewUDPDispatcher(0)
 	}
-	s := NewClassicNameServer(net.UDPDestination(net.ParseAddress(url.Hostname()), port), dispatcher, disableCache, serveStale, serveExpiredTTL, clientIP)
+	s := newClassicNameServer(net.UDPDestination(net.ParseAddress(url.Hostname()), port), server, disableCache, serveStale, serveExpiredTTL, clientIP)
 	if local {
 		s.cacheController.name = "UDPL//" + s.address.NetAddr()
 	}
 	return s, nil
-}
-
-type localUDPDispatcher struct {
-	routing.Dispatcher
-}
-
-func (*localUDPDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*buf.Link, error) {
-	conn, err := internet.DialSystem(ctx, dest, nil)
-	if err != nil {
-		return nil, err
-	}
-	return &buf.Link{
-		Reader: &struct {
-			buf.Reader
-			io.Closer
-		}{buf.NewPacketReader(conn), conn},
-		Writer: buf.NewWriter(conn),
-	}, nil
 }
 
 // Name implements Server.
@@ -140,9 +136,14 @@ func (s *ClassicNameServer) RequestsCleanup() error {
 	return nil
 }
 
-// HandleResponse handles udp response packet from remote DNS server.
-func (s *ClassicNameServer) HandleResponse(ctx context.Context, packet *udp_proto.Packet) {
-	payload := packet.Payload
+func (s *ClassicNameServer) readResponses() {
+	defer close(s.readerDone)
+	for packet := range s.udpServer.Responses() {
+		s.handleResponse(packet.Ctx, packet.Payload)
+	}
+}
+
+func (s *ClassicNameServer) handleResponse(ctx context.Context, payload *buf.Buffer) {
 	ipRec, err := parseResponse(payload.Bytes())
 	payload.Release()
 	if err != nil {
@@ -177,9 +178,9 @@ func (s *ClassicNameServer) HandleResponse(ctx context.Context, packet *udp_prot
 			newMsg.Additionals = append(newMsg.Additionals, *opt)
 			newMsg.ID = s.newReqID()
 			newReq.msg = &newMsg
-			s.addPendingRequest(&newReq)
-			b, _ := dns.PackMessage(newReq.msg)
-			s.udpServer.Dispatch(toDnsContext(newReq.ctx, s.address.String()), *s.address, b)
+			if err := s.send(&newReq); err != nil {
+				errors.LogErrorInner(ctx, err, "failed to retry truncated DNS response")
+			}
 			return
 		}
 	}
@@ -191,13 +192,36 @@ func (s *ClassicNameServer) newReqID() uint16 {
 	return uint16(atomic.AddUint32(&s.reqID, 1))
 }
 
-func (s *ClassicNameServer) addPendingRequest(req *udpDnsRequest) {
+func (s *ClassicNameServer) send(req *udpDnsRequest) error {
+	b, err := dns.PackMessage(req.msg)
+	if err != nil {
+		return err
+	}
 	s.Lock()
+	if s.requests == nil {
+		s.Unlock()
+		b.Release()
+		return io.ErrClosedPipe
+	}
+	// A partially constructed DNS instance must not own a running receiver.
+	if s.readerDone == nil {
+		s.readerDone = make(chan struct{})
+		go s.readResponses()
+	}
 	id := req.msg.ID
-	req.expire = time.Now().Add(time.Second * 8)
+	req.expire = time.Now().Add(8 * time.Second)
 	s.requests[id] = req
-	s.Unlock()
 	common.Must(s.requestsCleanup.Start())
+	s.Unlock()
+	err = s.udpServer.Dispatch(toDnsContext(req.ctx, s.address.String()), *s.address, b)
+	if err != nil {
+		s.Lock()
+		if s.requests[id] == req {
+			delete(s.requests, id)
+		}
+		s.Unlock()
+	}
+	return err
 }
 
 // getCacheController implements CachedNameserver.
@@ -224,20 +248,12 @@ func (s *ClassicNameServer) sendQuery(ctx context.Context, noResponseErrCh chan<
 	}
 
 	for _, req := range reqs {
-		udpReq := &udpDnsRequest{
-			dnsRequest: *req,
-			ctx:        ctx,
-		}
-		s.addPendingRequest(udpReq)
-		b, err := dns.PackMessage(req.msg)
-		if err != nil {
-			errors.LogErrorInner(ctx, err, "failed to pack dns query")
+		if err := s.send(&udpDnsRequest{dnsRequest: *req, ctx: ctx}); err != nil {
+			errors.LogErrorInner(ctx, err, "failed to send DNS query")
 			if noResponseErrCh != nil {
 				noResponseErrCh <- err
 			}
-			return
 		}
-		s.udpServer.Dispatch(toDnsContext(ctx, s.address.String()), *s.address, b)
 	}
 }
 

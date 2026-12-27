@@ -15,6 +15,7 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/core/runtime"
+	"github.com/xtls/xray-core/testing/dispatchtest"
 )
 
 type testCounter struct {
@@ -74,32 +75,21 @@ func (c *testConn) SetWriteDeadline(time.Time) error {
 	return nil
 }
 
-type testDispatcher struct {
+type testOutbound struct {
+	dispatchtest.Handler
 	writePayload []byte
 	readBytes    int32
 }
 
-func (d *testDispatcher) Start() error {
-	return nil
-}
-
-func (d *testDispatcher) Close() error {
-	return nil
-}
-
-func (d *testDispatcher) Dispatch(context.Context, xnet.Destination) (*buf.Link, error) {
-	return nil, nil
-}
-
-func (d *testDispatcher) DispatchLink(ctx context.Context, dest xnet.Destination, link *buf.Link) error {
+func (d *testOutbound) Dispatch(ctx context.Context, link *buf.Link) {
 	mb, err := link.Reader.ReadMultiBuffer()
 	if err != nil {
-		return err
+		return
 	}
 	atomic.StoreInt32(&d.readBytes, mb.Len())
 	buf.ReleaseMulti(mb)
 
-	return link.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(d.writePayload)})
+	_ = link.Writer.WriteMultiBuffer(buf.MultiBuffer{buf.FromBytes(d.writePayload)})
 }
 
 func TestHandlerFlowAdmission(t *testing.T) {
@@ -107,8 +97,8 @@ func TestHandlerFlowAdmission(t *testing.T) {
 	run := func(h *Handler, wantDispatched bool) (xnet.Destination, xnet.Destination) {
 		t.Helper()
 		conn := &closableConn{testConn: newTestConn([]byte("hi"))}
-		dispatcher := &testDispatcher{writePayload: []byte("ok")}
-		h.dispatcher = dispatcher
+		dispatcher := &testOutbound{writePayload: []byte("ok")}
+		h.dispatcher = dispatchtest.New(t, dispatcher)
 		h.HandleConnection(conn, dest)
 		if dispatched := atomic.LoadInt32(&dispatcher.readBytes) > 0; dispatched != wantDispatched {
 			t.Fatalf("dispatched=%v, want %v", dispatched, wantDispatched)
@@ -169,26 +159,25 @@ func (c *closableConn) Close() error {
 	return nil
 }
 
-// closingDispatcher does what an outbound does when the other side has no more to send
-type closingDispatcher struct {
-	testDispatcher
+// closingOutbound does what an outbound does when the other side has no more to send
+type closingOutbound struct {
+	testOutbound
 	conn   *closableConn
 	closed int32
 }
 
-func (d *closingDispatcher) DispatchLink(_ context.Context, _ xnet.Destination, link *buf.Link) error {
+func (d *closingOutbound) Dispatch(_ context.Context, link *buf.Link) {
 	common.Close(link.Writer)
 	d.closed = atomic.LoadInt32(&d.conn.closed)
-	return nil
 }
 
 func TestHandlerClosesTunConnectionWhenBothSidesAreDone(t *testing.T) {
 	conn := &closableConn{testConn: newTestConn(nil)}
-	dispatcher := &closingDispatcher{conn: conn}
+	dispatcher := &closingOutbound{conn: conn}
 	handler := &Handler{
 		ctx:        context.Background(),
 		config:     &Config{},
-		dispatcher: dispatcher,
+		dispatcher: dispatchtest.New(t, dispatcher),
 	}
 	handler.HandleConnection(conn, xnet.TCPDestination(xnet.LocalHostIP, 443))
 
@@ -203,13 +192,13 @@ func TestHandlerClosesTunConnectionWhenBothSidesAreDone(t *testing.T) {
 func TestHandlerCountsTunConnectionTraffic(t *testing.T) {
 	uplinkCounter := new(testCounter)
 	downlinkCounter := new(testCounter)
-	dispatcher := &testDispatcher{writePayload: []byte("downlink")}
+	dispatcher := &testOutbound{writePayload: []byte("downlink")}
 	conn := newTestConn([]byte("uplink"))
 
 	handler := &Handler{
 		ctx:             context.Background(),
 		config:          &Config{},
-		dispatcher:      dispatcher,
+		dispatcher:      dispatchtest.New(t, dispatcher),
 		uplinkCounter:   uplinkCounter,
 		downlinkCounter: downlinkCounter,
 	}
@@ -230,22 +219,21 @@ func TestHandlerCountsTunConnectionTraffic(t *testing.T) {
 }
 
 // a dispatcher that only returns when its context ends
-type blockingDispatcher struct {
-	testDispatcher
+type blockingOutbound struct {
+	testOutbound
 	entered chan struct{}
 }
 
-func (d *blockingDispatcher) DispatchLink(ctx context.Context, dest xnet.Destination, link *buf.Link) error {
+func (d *blockingOutbound) Dispatch(ctx context.Context, link *buf.Link) {
 	close(d.entered)
 	<-ctx.Done()
-	return ctx.Err()
 }
 
 // Closing the handler must end a dispatch that is not reading its connection: the handler's context
 // is detached from the instance's, so Close is what cancels it
 func TestHandlerCloseCancelsDispatches(t *testing.T) {
-	dispatcher := &blockingDispatcher{entered: make(chan struct{})}
-	handler := &Handler{config: &Config{}, dispatcher: dispatcher}
+	dispatcher := &blockingOutbound{entered: make(chan struct{})}
+	handler := &Handler{config: &Config{}, dispatcher: dispatchtest.New(t, dispatcher)}
 	handler.ctx, handler.cancel = context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {

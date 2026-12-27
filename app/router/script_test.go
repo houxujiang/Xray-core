@@ -9,9 +9,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/xtls/xray-core/app/dns/localdns"
 	featureDNS "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/outbound"
-	routing_session "github.com/xtls/xray-core/app/router/session"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/net"
 )
@@ -112,7 +112,7 @@ func TestRouterScriptProgramSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	route, err := engine.pickRoute(newLuaRouteTestContext())
-	if err != nil || route == nil || route.GetOutboundTag() != "compiled" || route.GetRuleTag() != "compiled-rule" {
+	if err != nil || route.OutboundTag != "compiled" || route.RuleTag != "compiled-rule" {
 		t.Fatalf("route = %v, %v; want compiled, compiled-rule", route, err)
 	}
 }
@@ -157,7 +157,7 @@ end
 				}},
 			})
 			ctx := newLuaRouteTestContext()
-			ctx.Content.SkipDNSResolve = false
+			ctx.SkipDNSResolve = false
 			route, err := r.PickRoute(ctx)
 			switch {
 			case tc.wantErr != nil:
@@ -172,16 +172,16 @@ end
 				t.Fatal(err)
 			}
 			if tc.wantTag == "" {
-				if route != nil {
-					t.Fatalf("route = %v, want nil", route)
+				if route.Context != nil {
+					t.Fatalf("route = %v, want empty route", route)
 				}
-			} else if route == nil || route.GetOutboundTag() != tc.wantTag || route.GetRuleTag() != tc.wantRule || route.(*Route).Context != ctx {
+			} else if route.OutboundTag != tc.wantTag || route.RuleTag != tc.wantRule || route.Context != ctx {
 				t.Fatalf("route = %v; want %q, %q and original context", route, tc.wantTag, tc.wantRule)
 			}
 
-			ctx.Inbound.Tag = "count"
+			ctx.InboundTag = "count"
 			route, err = r.PickRoute(ctx)
-			if err != nil || route == nil || route.GetOutboundTag() != "lua-out" || route.GetRuleTag() != tc.wantCalls {
+			if err != nil || route.OutboundTag != "lua-out" || route.RuleTag != tc.wantCalls {
 				t.Fatalf("next route = %v, %v; want lua-out, calls %s", route, err, tc.wantCalls)
 			}
 			if dnsCalls.Load() != 0 {
@@ -220,6 +220,26 @@ end`, d, nil)
 	}
 }
 
+func TestRouterScriptLocalDNS(t *testing.T) {
+	r := startLuaRouter(t, `
+local dns = require("xray.dns")
+assert(#dns.Servers == 1 and dns.Servers[1].ID == "localhost")
+function HandleRoute()
+    local a, _, errA = dns.Servers[1]:Query("127.0.0.1", true, false, false)
+    local b, _, errB = dns.Query("127.0.0.1", true, false, false)
+    assert(not errA and not errB)
+    assert(#a == 1 and #b == 1 and a[1]:Equal(b[1]) and a[1]:String() == "127.0.0.1")
+    return "direct"
+end`, localdns.New(), nil)
+	route, err := r.PickRoute(&Context{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if route.OutboundTag != "direct" {
+		t.Fatalf("outbound = %q, want direct", route.OutboundTag)
+	}
+}
+
 func TestRouterScriptBalancerReload(t *testing.T) {
 	config := func(tag string) *Config {
 		return &Config{BalancingRule: []*BalancingRule{{
@@ -234,8 +254,8 @@ function HandleRoute()
 end`, nil, config("old"))
 	pick := func(want string) {
 		t.Helper()
-		route, err := r.PickRoute(&routing_session.Context{})
-		if err != nil || route.GetOutboundTag() != want || route.GetRuleTag() != "balanced" {
+		route, err := r.PickRoute(&Context{})
+		if err != nil || route.OutboundTag != want || route.RuleTag != "balanced" {
 			t.Fatalf("route = %v, %v, want %q", route, err, want)
 		}
 	}
@@ -271,12 +291,12 @@ end`, nil, config("a"))
 	for range 4 {
 		wg.Go(func() {
 			for range 20 {
-				route, err := r.PickRoute(&routing_session.Context{})
+				route, err := r.PickRoute(&Context{})
 				if err != nil {
 					t.Errorf("PickRoute: %v", err)
 					return
 				}
-				if tag := route.GetOutboundTag(); tag != "a" && tag != "b" {
+				if tag := route.OutboundTag; tag != "a" && tag != "b" {
 					t.Errorf("unexpected tag %q", tag)
 				}
 			}

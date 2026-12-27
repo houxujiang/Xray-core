@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/dns/localdns"
+	"github.com/xtls/xray-core/app/dns/luadns"
 	featureDNS "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
@@ -166,6 +167,11 @@ func (c *luaDNSClient) LookupIP(_ context.Context, domain string, option feature
 	return c.lookup(domain, option)
 }
 
+func (*luaDNSClient) ServerIDs() []string { return []string{"test"} }
+func (c *luaDNSClient) QueryServer(ctx context.Context, _ int, domain string, option featureDNS.IPOption) ([]net.IP, uint32, error) {
+	return c.LookupIP(ctx, domain, option)
+}
+
 func TestLuaDNSClientQuery(t *testing.T) {
 	L := lua.NewState()
 	defer L.Close()
@@ -178,7 +184,7 @@ func TestLuaDNSClientQuery(t *testing.T) {
 		}
 		return want, 42, nil
 	}}
-	RegisterLua(L, client)
+	luadns.Register(L, client, nil)
 	if err := L.DoString(`
 local dns = require("xray.dns")
 local matcher = require("xray.geodata").BuildIPMatcher("127.0.0.1")
@@ -200,7 +206,8 @@ func TestLuaDNSLocalClient(t *testing.T) {
 	L := lua.NewState()
 	defer L.Close()
 	L.SetContext(context.Background())
-	RegisterLua(L, localdns.New())
+	local := localdns.New()
+	luadns.Register(L, local, local)
 	if err := L.DoString(`
 local dns = require("xray.dns")
 assert(dns.Servers[1].ID == "localhost")
@@ -236,9 +243,7 @@ func TestLuaDNSQueryEmptyIPs(t *testing.T) {
 			client := &luaDNSClient{lookup: func(string, featureDNS.IPOption) ([]net.IP, uint32, error) {
 				return tc.ips, 0, featureDNS.ErrEmptyResponse
 			}}
-			registerLua(L, []luaDNSServer{{query: func(ctx context.Context, domain string, option featureDNS.IPOption) ([]net.IP, uint32, error) {
-				return client.LookupIP(ctx, domain, option)
-			}}}, client)
+			luadns.Register(L, client, client)
 			if err := L.DoString(`
 local dns = require("xray.dns")
 for _, query in ipairs({
