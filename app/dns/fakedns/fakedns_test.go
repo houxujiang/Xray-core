@@ -37,6 +37,29 @@ func TestInvalidPools(t *testing.T) {
 	}
 }
 
+func TestPoolOverlap(t *testing.T) {
+	for _, tc := range []struct {
+		first, second string
+		overlap       bool
+	}{
+		{"198.18.0.0/30", "198.18.0.0/30", true},
+		{"198.18.0.0/24", "198.18.0.129/25", true},
+		{"2001:2::/48", "2001:2:0:1::/64", true},
+		{"198.18.0.0/24", "::ffff:198.18.0.0/120", true},
+		{"198.18.0.0/25", "198.18.0.128/25", false},
+		{FakeIPv4Pool, FakeIPv6Pool, false},
+	} {
+		pools := []*FakeDnsPool{{IpPool: tc.first, LruSize: 3}, {IpPool: tc.second, LruSize: 1}}
+		for range 2 {
+			_, err := New(&FakeDnsPoolMulti{Pools: pools})
+			if (err != nil) != tc.overlap {
+				t.Errorf("pools %s and %s: overlap=%t, err=%v", pools[0].IpPool, pools[1].IpPool, tc.overlap, err)
+			}
+			pools[0], pools[1] = pools[1], pools[0]
+		}
+	}
+}
+
 func TestPoolWrap(t *testing.T) {
 	for _, cidr := range []string{"0.0.0.0/30", "::/126"} {
 		e := newTestEngine(t, cidr, 3)

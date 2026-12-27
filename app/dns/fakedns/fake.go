@@ -44,6 +44,12 @@ func New(config *FakeDnsPoolMulti) (*Engine, error) {
 		if bits-ones < 63 && c.LruSize >= int64(1)<<(bits-ones) {
 			return nil, errors.New("LRU size must be smaller than subnet size for ", c.IpPool)
 		}
+		// Reverse lookup must identify a single pool for every address.
+		for j, p := range e.pools {
+			if p.network.Contains(network.IP) || network.Contains(p.network.IP) {
+				return nil, errors.New("overlapping FakeDNS pools: ", config.Pools[j].IpPool, " and ", c.IpPool)
+			}
+		}
 		e.pools = append(e.pools, &pool{network: network, mappings: cache.NewLru(int(c.LruSize))})
 	}
 	return e, nil
