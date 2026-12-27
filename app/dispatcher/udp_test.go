@@ -6,9 +6,11 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/testing/dispatchtest"
 )
 
@@ -107,4 +109,52 @@ func TestCloseUDPBeforeFirstDispatch(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+type sessionOutbound struct {
+	dispatchtest.Handler
+	contexts chan context.Context
+}
+
+func (o *sessionOutbound) Dispatch(ctx context.Context, link *buf.Link) {
+	o.contexts <- ctx
+	<-ctx.Done()
+}
+
+func TestUDPLinkOwnsRoutingState(t *testing.T) {
+	out := &sessionOutbound{contexts: make(chan context.Context, 2)}
+	d := dispatchtest.New(t, out).NewUDPDispatcher()
+	defer d.Close()
+	gateway := net.ParseAddress("192.0.2.3")
+	original := &session.Outbound{Gateway: gateway}
+	parent := session.ContextWithOutbounds(t.Context(), []*session.Outbound{{Tag: "prior"}, original})
+	content := &session.Content{SkipDNSResolve: true, Attributes: map[string]string{"key": "original"}}
+	parent = session.ContextWithContent(parent, content)
+	first, cancel := context.WithCancel(parent)
+	defer cancel()
+	for i, ctx := range []context.Context{first, parent} {
+		dest := net.UDPDestination(net.LocalHostIP, net.Port(53+i))
+		if err := d.Dispatch(ctx, dest, buf.FromBytes([]byte("request"))); err != nil {
+			t.Fatal(err)
+		}
+		var active context.Context
+		select {
+		case active = <-out.contexts:
+		case <-time.After(3 * time.Second):
+			t.Fatal("no UDP dispatch")
+		}
+		chain := session.OutboundsFromContext(active)
+		if len(chain) != 2 || chain[0].Tag != "prior" || chain[1] == original || chain[1].Gateway != gateway || chain[1].Target != dest || original.Tag != "" {
+			t.Fatal("link did not isolate its outbound state")
+		}
+		c := session.ContentFromContext(active)
+		if c == content || !c.SkipDNSResolve || c.Attributes["key"] != "original" {
+			t.Fatal("link inherited mutable content")
+		}
+		c.SetAttribute("key", "changed")
+		if content.Attributes["key"] != "original" {
+			t.Fatal("link modified parent attributes")
+		}
+		cancel()
+	}
 }

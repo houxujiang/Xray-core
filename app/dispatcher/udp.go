@@ -4,6 +4,8 @@ import (
 	"context"
 	goerrors "errors"
 	"io"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/signal"
 	"github.com/xtls/xray-core/transport/internet"
 )
@@ -73,6 +76,20 @@ func (v *UDPDispatcher) open(ctx context.Context, dest net.Destination) (*buf.Li
 	if !v.local {
 		if v.dispatcher == nil {
 			return nil, errors.New("remote UDP requires a dispatcher")
+		}
+		// Dispatch mutates the active hop and sniffing results asynchronously.
+		// A replacement link can start before the old outbound has returned.
+		if chain := session.OutboundsFromContext(ctx); len(chain) > 0 {
+			chain = slices.Clone(chain)
+			last := len(chain) - 1
+			hop := *chain[last]
+			chain[last] = &hop
+			ctx = session.ContextWithOutbounds(ctx, chain)
+		}
+		if content := session.ContentFromContext(ctx); content != nil {
+			c := *content
+			c.Attributes = maps.Clone(content.Attributes)
+			ctx = session.ContextWithContent(ctx, &c)
 		}
 		return v.dispatcher.Dispatch(ctx, dest)
 	}
