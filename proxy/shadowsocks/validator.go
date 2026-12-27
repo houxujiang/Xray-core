@@ -12,6 +12,7 @@ import (
 	"github.com/xtls/xray-core/common/dice"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/protocol"
+	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
 // Validator stores valid Shadowsocks users.
@@ -19,6 +20,7 @@ type Validator struct {
 	sync.RWMutex
 	ctx   context.Context
 	users []*protocol.MemoryUser
+	udp   map[*protocol.MemoryUser]map[stat.Connection]struct{}
 
 	behaviorSeed  uint64
 	behaviorFused bool
@@ -53,6 +55,33 @@ func (v *Validator) Add(u *protocol.MemoryUser) error {
 	return nil
 }
 
+// Register under the same lock as Del so revocation cannot miss a session
+// that just authenticated.
+func (v *Validator) bindUDP(user *protocol.MemoryUser, conn stat.Connection) bool {
+	v.Lock()
+	defer v.Unlock()
+	if user.Account.(*MemoryAccount).Ctx.Err() != nil {
+		return false
+	}
+	if v.udp == nil {
+		v.udp = make(map[*protocol.MemoryUser]map[stat.Connection]struct{})
+	}
+	if v.udp[user] == nil {
+		v.udp[user] = make(map[stat.Connection]struct{})
+	}
+	v.udp[user][conn] = struct{}{}
+	return true
+}
+
+func (v *Validator) unbindUDP(user *protocol.MemoryUser, conn stat.Connection) {
+	v.Lock()
+	delete(v.udp[user], conn)
+	if len(v.udp[user]) == 0 {
+		delete(v.udp, user)
+	}
+	v.Unlock()
+}
+
 // Del a Shadowsocks user with a non-empty Email.
 func (v *Validator) Del(email string) error {
 	if email == "" {
@@ -60,28 +89,27 @@ func (v *Validator) Del(email string) error {
 	}
 
 	v.Lock()
-	defer v.Unlock()
-
-	email = strings.ToLower(email)
-	idx := -1
-	for i, u := range v.users {
-		if strings.EqualFold(u.Email, email) {
-			idx = i
-			u.Account.(*MemoryAccount).Cancel()
-			break
+	for i, user := range v.users {
+		if !strings.EqualFold(user.Email, email) {
+			continue
 		}
+		last := len(v.users) - 1
+		v.users[i] = v.users[last]
+		v.users[last] = nil
+		v.users = v.users[:last]
+		user.Account.(*MemoryAccount).Cancel()
+		sessions := v.udp[user]
+		delete(v.udp, user)
+		v.Unlock()
+
+		// Closing the source sessions wakes blocked reads outside the validator lock.
+		for conn := range sessions {
+			_ = conn.Close()
+		}
+		return nil
 	}
-
-	if idx == -1 {
-		return errors.New("User ", email, " not found.")
-	}
-	ulen := len(v.users)
-
-	v.users[idx] = v.users[ulen-1]
-	v.users[ulen-1] = nil
-	v.users = v.users[:ulen-1]
-
-	return nil
+	v.Unlock()
+	return errors.New("User ", email, " not found.")
 }
 
 // GetByEmail Get a Shadowsocks user with a non-empty Email.

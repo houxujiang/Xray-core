@@ -106,6 +106,16 @@ func (v *UDPDispatcher) open(ctx context.Context, dest net.Destination) (*buf.Li
 	}, nil
 }
 
+// Both senders and the reader retire an expired link before reusing the
+// session. The caller holds mu; an old reader never clears a newer link.
+func (v *UDPDispatcher) activeLinkLocked() *udpConnEntry {
+	if v.conn != nil && v.conn.ctx.Err() != nil {
+		v.conn.Close()
+		v.conn = nil
+	}
+	return v.conn
+}
+
 func (v *UDPDispatcher) getLink(ctx context.Context, dest net.Destination) (*udpConnEntry, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -114,12 +124,11 @@ func (v *UDPDispatcher) getLink(ctx context.Context, dest net.Destination) (*udp
 		return nil, io.ErrClosedPipe
 	}
 
-	if v.conn != nil {
-		if v.conn.ctx.Err() == nil {
-			return v.conn, nil
-		}
-		v.conn.Close()
-		v.conn = nil
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if conn := v.activeLinkLocked(); conn != nil {
+		return conn, nil
 	}
 
 	errors.LogInfo(ctx, "establishing new connection for ", dest)
@@ -139,6 +148,10 @@ func (v *UDPDispatcher) getLink(ctx context.Context, dest net.Destination) (*udp
 		cancel: cancel,
 	}
 
+	if err := ctx.Err(); err != nil {
+		entry.terminate()
+		return nil, err
+	}
 	entry.timer = signal.CancelAfterInactivity(ctx, entry.terminate, time.Minute)
 	v.conn = entry
 	v.ready.Signal()
@@ -168,7 +181,7 @@ func (v *UDPDispatcher) Dispatch(ctx context.Context, destination net.Destinatio
 func (v *UDPDispatcher) ReadBatch() (context.Context, net.Destination, buf.MultiBuffer, error) {
 	for {
 		v.mu.Lock()
-		for !v.closed && (v.conn == nil || v.conn.ctx.Err() != nil) {
+		for !v.closed && v.activeLinkLocked() == nil {
 			v.ready.Wait()
 		}
 		conn := v.conn

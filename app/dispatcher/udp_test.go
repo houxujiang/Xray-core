@@ -158,3 +158,31 @@ func TestUDPLinkOwnsRoutingState(t *testing.T) {
 		cancel()
 	}
 }
+
+func TestCancelledUDPDispatch(t *testing.T) {
+	out := new(echoOutbound)
+	d := dispatchtest.New(t, out).NewUDPDispatcher()
+	defer d.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	dest := net.UDPDestination(net.LocalHostIP, 53)
+	for range 2 {
+		if err := d.Dispatch(ctx, dest, buf.FromBytes([]byte("cancelled"))); err != context.Canceled {
+			t.Fatalf("cancelled request: %v", err)
+		}
+		if err := d.Dispatch(t.Context(), dest, buf.FromBytes([]byte("live"))); err != nil {
+			t.Fatal(err)
+		}
+		_, _, mb, err := d.ReadBatch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(mb) != 1 || string(mb[0].Bytes()) != "live" {
+			t.Error("unexpected datagram")
+		}
+		buf.ReleaseMulti(mb)
+	}
+	if n := out.calls.Load(); n != 1 {
+		t.Fatalf("opened %d links, want 1", n)
+	}
+}

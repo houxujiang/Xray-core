@@ -124,13 +124,9 @@ func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dis
 	defer udpServer.Close()
 
 	inbound := session.InboundFromContext(ctx)
-	var dest *net.Destination
-	var userCancel context.CancelFunc
-	defer func() {
-		if userCancel != nil {
-			userCancel()
-		}
-	}()
+	var dest net.Destination
+	var userCtx context.Context
+	validator := s.validator
 	reader := buf.NewPacketReader(conn)
 	for {
 		mpayload, err := reader.ReadMultiBuffer()
@@ -138,23 +134,20 @@ func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dis
 			break
 		}
 
-		for _, payload := range mpayload {
-			var request *protocol.RequestHeader
-			var data *buf.Buffer
-			var err error
-
-			if inbound.User != nil {
-				validator := NewValidator(ctx)
-				validator.Add(inbound.User)
-				request, data, err = DecodeUDPPacket(validator, payload)
-			} else {
-				request, data, err = DecodeUDPPacket(s.validator, payload)
-				if err == nil {
-					inbound.User = request.User
-					ctx, userCancel = c.ContextWithParents(ctx, request.User.Account.(*MemoryAccount).Ctx)
+		for i, payload := range mpayload {
+			if ctx.Err() != nil || (userCtx != nil && userCtx.Err() != nil) {
+				buf.ReleaseMulti(mpayload[i:])
+				return nil
+			}
+			// After authentication this source session belongs to a single user.
+			if inbound.User != nil && validator == s.validator {
+				validator = NewValidator(ctx)
+				if err := validator.Add(inbound.User); err != nil {
+					buf.ReleaseMulti(mpayload[i:])
+					return err
 				}
 			}
-
+			request, data, err := DecodeUDPPacket(validator, payload)
 			if err != nil {
 				if inbound.Source.IsValid() {
 					errors.LogInfoInner(ctx, err, "dropping invalid UDP packet from: ", inbound.Source)
@@ -170,6 +163,16 @@ func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dis
 			}
 
 			destination := request.Destination()
+			if userCtx == nil {
+				if !s.validator.bindUDP(request.User, conn) {
+					buf.ReleaseMulti(mpayload[i:])
+					return nil
+				}
+				defer s.validator.unbindUDP(request.User, conn)
+				dest = destination
+				inbound.User = request.User
+				userCtx = request.User.Account.(*MemoryAccount).Ctx
+			}
 
 			currentPacketCtx := ctx
 			if inbound.Source.IsValid() {
@@ -185,12 +188,8 @@ func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dis
 
 			data.UDP = &destination
 
-			if dest == nil {
-				dest = &destination
-			}
-
 			currentPacketCtx = protocol.ContextWithRequestHeader(currentPacketCtx, request)
-			udpServer.Dispatch(currentPacketCtx, *dest, data)
+			udpServer.Dispatch(currentPacketCtx, dest, data)
 		}
 	}
 
