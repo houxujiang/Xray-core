@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/xtls/xray-core/app/dns/fakedns"
-	"github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common/errors"
 )
 
@@ -97,22 +96,22 @@ func (FakeDNSPostProcessingStage) Process(config *Config) error {
 			case isIPv4Enable && isIPv6Enable:
 				config.FakeDNS.pools = []*FakeDNSPoolElementConfig{
 					{
-						IPPool:  dns.FakeIPv4Pool,
+						IPPool:  fakedns.FakeIPv4Pool,
 						LRUSize: 32768,
 					},
 					{
-						IPPool:  dns.FakeIPv6Pool,
+						IPPool:  fakedns.FakeIPv6Pool,
 						LRUSize: 32768,
 					},
 				}
 			case !isIPv4Enable && isIPv6Enable:
 				config.FakeDNS.pool = &FakeDNSPoolElementConfig{
-					IPPool:  dns.FakeIPv6Pool,
+					IPPool:  fakedns.FakeIPv6Pool,
 					LRUSize: 65535,
 				}
 			case isIPv4Enable && !isIPv6Enable:
 				config.FakeDNS.pool = &FakeDNSPoolElementConfig{
-					IPPool:  dns.FakeIPv4Pool,
+					IPPool:  fakedns.FakeIPv4Pool,
 					LRUSize: 65535,
 				}
 			}

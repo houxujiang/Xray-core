@@ -5,6 +5,7 @@ import (
 
 	"github.com/xtls/xray-core/app/dispatcher"
 	appdns "github.com/xtls/xray-core/app/dns"
+	"github.com/xtls/xray-core/app/dns/fakedns"
 	"github.com/xtls/xray-core/app/dns/localdns"
 	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/common"
@@ -19,6 +20,37 @@ import (
 	"github.com/xtls/xray-core/testing/servers/tcp"
 	"google.golang.org/protobuf/proto"
 )
+
+func TestFakeDNSConfig(t *testing.T) {
+	v4 := &fakedns.FakeDnsPool{IpPool: fakedns.FakeIPv4Pool, LruSize: 256}
+	v6 := &fakedns.FakeDnsPool{IpPool: fakedns.FakeIPv6Pool, LruSize: 256}
+	single := serial.ToTypedMessage(v4)
+	multi := serial.ToTypedMessage(&fakedns.FakeDnsPoolMulti{Pools: []*fakedns.FakeDnsPool{v4, v6}})
+	for i, cfg := range []*serial.TypedMessage{single, multi} {
+		instance, err := New(&Config{App: []*serial.TypedMessage{cfg}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := instance.Start(); err != nil {
+			t.Fatal(err)
+		}
+		ips := instance.FakeDNS.GetFakeIPForDomain("example.org", true, true)
+		if len(ips) != i+1 || !ips[0].Family().IsIPv4() || (i == 1 && !ips[1].Family().IsIPv6()) {
+			t.Fatalf("invalid mapping: %v", ips)
+		}
+		for _, ip := range ips {
+			if instance.FakeDNS.GetDomainFromFakeDNS(ip) != "example.org" {
+				t.Fatalf("missing mapping for %v", ip)
+			}
+		}
+		common.Must(instance.Close())
+	}
+	for _, apps := range [][]*serial.TypedMessage{{single, multi}, {multi, single}, {single, single}, {multi, multi}} {
+		if _, err := New(&Config{App: apps}); err == nil {
+			t.Fatal("accepted duplicate FakeDNS configuration")
+		}
+	}
+}
 
 func TestXrayDefaultDNS(t *testing.T) {
 	instance, err := New(&Config{})

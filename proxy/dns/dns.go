@@ -29,7 +29,6 @@ func New(ctx context.Context, config *Config) (*Handler, error) {
 	instance := runtime.MustFromContext(ctx)
 	h := &Handler{
 		parent: proxyman.FromContext(ctx),
-		fdns:   instance.FakeDNS,
 	}
 	if err := h.Init(config, instance.DNS, instance.Policy); err != nil {
 		return nil, err
@@ -70,7 +69,6 @@ type ownLinkVerifier interface {
 type Handler struct {
 	parent          *proxyman.Handler
 	client          dns.Client
-	fdns            dns.FakeDNSEngine
 	ownLinkVerifier ownLinkVerifier
 	rewriteServer   net.Destination
 	timeout         time.Duration

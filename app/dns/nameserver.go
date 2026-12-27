@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/dispatcher"
+	"github.com/xtls/xray-core/app/dns/fakedns"
 	"github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/geodata"
@@ -55,7 +56,7 @@ func isLocalNameServerURL(u *url.URL) bool {
 }
 
 // NewServer creates a name server for the destination.
-func NewServer(dest net.Destination, dispatcher *dispatcher.Dispatcher, fakeDNS dns.FakeDNSEngine, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) (Server, error) {
+func NewServer(dest net.Destination, dispatcher *dispatcher.Dispatcher, fakeDNS *fakedns.Engine, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) (Server, error) {
 	u, err := nameServerURL(dest)
 	if err != nil {
 		return nil, err
@@ -64,7 +65,7 @@ func NewServer(dest net.Destination, dispatcher *dispatcher.Dispatcher, fakeDNS 
 }
 
 // newServer creates a name server for the destination.
-func newServer(dest net.Destination, u *url.URL, dispatcher *dispatcher.Dispatcher, fakeDNS dns.FakeDNSEngine, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) (Server, error) {
+func newServer(dest net.Destination, u *url.URL, dispatcher *dispatcher.Dispatcher, fakeDNS *fakedns.Engine, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) (Server, error) {
 	if u != nil {
 		switch {
 		case isLocalNameServerURL(u):
@@ -122,7 +123,7 @@ func newServer(dest net.Destination, u *url.URL, dispatcher *dispatcher.Dispatch
 func NewClient(
 	ctx context.Context,
 	dispatcher *dispatcher.Dispatcher,
-	fakeDNS dns.FakeDNSEngine,
+	fakeDNS *fakedns.Engine,
 	ns *NameServer,
 	clientIP net.IP,
 	disableCache bool, serveStale bool, serveExpiredTTL uint32,

@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 
 	"github.com/xtls/xray-core/app/dispatcher"
+	"github.com/xtls/xray-core/app/dns/fakedns"
 	dnstypes "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/log"
 	"github.com/xtls/xray-core/app/observatory"
@@ -38,7 +39,7 @@ type Instance struct {
 	Policy      *policy.Instance
 	Stats       *stats.Instance
 	DNS         dnstypes.Client
-	FakeDNS     dnstypes.FakeDNSEngine
+	FakeDNS     *fakedns.Engine
 	Observatory observatory.Observatory
 	Logger      *log.Instance
 	AddInbound  func(*configpb.InboundHandlerConfig) error

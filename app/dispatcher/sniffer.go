@@ -3,7 +3,7 @@ package dispatcher
 import (
 	"context"
 
-	"github.com/xtls/xray-core/app/dns/types"
+	"github.com/xtls/xray-core/app/dns/fakedns"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
@@ -34,7 +34,7 @@ type Sniffer struct {
 	sniffer []protocolSnifferWithMetadata
 }
 
-func NewSniffer(fakeDNS dns.FakeDNSEngine) *Sniffer {
+func NewSniffer(fakeDNS *fakedns.Engine) *Sniffer {
 	ret := &Sniffer{
 		sniffer: []protocolSnifferWithMetadata{
 			{func(c context.Context, b []byte) (SniffResult, error) { return http.SniffHTTP(b, c) }, false, net.Network_TCP},

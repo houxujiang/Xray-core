@@ -3,16 +3,17 @@ package dns
 import (
 	"context"
 
+	"github.com/xtls/xray-core/app/dns/fakedns"
 	"github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 )
 
 type FakeDNSServer struct {
-	fakeDNSEngine dns.FakeDNSEngine
+	fakeDNSEngine *fakedns.Engine
 }
 
-func NewFakeDNSServer(fd dns.FakeDNSEngine) *FakeDNSServer {
+func NewFakeDNSServer(fd *fakedns.Engine) *FakeDNSServer {
 	return &FakeDNSServer{fakeDNSEngine: fd}
 }
 
@@ -30,7 +31,7 @@ func (f *FakeDNSServer) QueryIP(ctx context.Context, domain string, opt dns.IPOp
 		return nil, 0, errors.New("Unable to locate a fake DNS Engine")
 	}
 
-	ips := f.fakeDNSEngine.GetFakeIPForDomain3(domain, opt.IPv4Enable, opt.IPv6Enable)
+	ips := f.fakeDNSEngine.GetFakeIPForDomain(domain, opt.IPv4Enable, opt.IPv6Enable)
 	netIP, err := toNetIP(ips)
 	if err != nil {
 		return nil, 0, errors.New("Unable to convert IP to net ip").Base(err)

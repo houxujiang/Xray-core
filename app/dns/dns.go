@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/xtls/xray-core/app/dispatcher"
+	"github.com/xtls/xray-core/app/dns/fakedns"
 	dns "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
@@ -46,7 +47,7 @@ type DomainMatcherInfo struct {
 }
 
 // New creates a new DNS server with given configuration.
-func New(ctx context.Context, config *Config, dispatcher *dispatcher.Dispatcher, fakeDNS dns.FakeDNSEngine) (*DNS, error) {
+func New(ctx context.Context, config *Config, dispatcher *dispatcher.Dispatcher, fakeDNS *fakedns.Engine) (*DNS, error) {
 	var clientIP net.IP
 	switch len(config.ClientIp) {
 	case 0, net.IPv4len, net.IPv6len:

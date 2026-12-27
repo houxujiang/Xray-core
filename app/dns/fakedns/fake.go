@@ -1,217 +1,111 @@
 package fakedns
 
 import (
-	"context"
 	"math"
-	"math/big"
 	"sync"
 	"time"
 
-	"github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common/cache"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 )
 
-type Holder struct {
-	domainToIP cache.Lru
-	ipRange    *net.IPNet
-	mu         sync.Mutex
+const (
+	FakeIPv4Pool = "198.18.0.0/15"
+	FakeIPv6Pool = "2001:2::/48"
+)
 
-	config *FakeDnsPool
+// Engine allocates one address per matching pool, in configuration order.
+type Engine struct {
+	pools []*pool
 }
 
-func (fkdns *Holder) IsIPInIPPool(ip net.Address) bool {
-	if ip.Family().IsDomain() {
+type pool struct {
+	network  *net.IPNet
+	mappings cache.Lru
+	mu       sync.Mutex
+}
+
+func New(config *FakeDnsPoolMulti) (*Engine, error) {
+	if len(config.GetPools()) == 0 {
+		return nil, errors.New("no FakeDNS pools configured")
+	}
+	e := &Engine{pools: make([]*pool, 0, len(config.Pools))}
+	for i, c := range config.Pools {
+		if c == nil || c.LruSize <= 0 || c.LruSize > math.MaxInt {
+			return nil, errors.New("invalid FakeDNS pool size at index ", i)
+		}
+		_, network, err := net.ParseCIDR(c.IpPool)
+		if err != nil {
+			return nil, errors.New("invalid FakeDNS pool ", c.IpPool).Base(err)
+		}
+		ones, bits := network.Mask.Size()
+		// Leave at least one address available for allocation before LRU eviction.
+		if bits-ones < 63 && c.LruSize >= int64(1)<<(bits-ones) {
+			return nil, errors.New("LRU size must be smaller than subnet size for ", c.IpPool)
+		}
+		e.pools = append(e.pools, &pool{network: network, mappings: cache.NewLru(int(c.LruSize))})
+	}
+	return e, nil
+}
+
+func (e *Engine) IsIPInIPPool(ip net.Address) bool {
+	if !ip.Family().IsIP() {
 		return false
 	}
-	return fkdns.ipRange.Contains(ip.IP())
-}
-
-func (fkdns *Holder) GetFakeIPForDomain3(domain string, ipv4, ipv6 bool) []net.Address {
-	isIPv6 := fkdns.ipRange.IP.To4() == nil
-	if (isIPv6 && ipv6) || (!isIPv6 && ipv4) {
-		return fkdns.GetFakeIPForDomain(domain)
-	}
-	return []net.Address{}
-}
-
-func (fkdns *Holder) Start() error {
-	if fkdns.config != nil && fkdns.config.IpPool != "" && fkdns.config.LruSize != 0 {
-		return fkdns.initializeFromConfig()
-	}
-	return errors.New("invalid fakeDNS setting")
-}
-
-func (fkdns *Holder) Close() error {
-	// nothing to do for now, just wait GC
-	return nil
-}
-
-func NewFakeDNSHolder() (*Holder, error) {
-	var fkdns *Holder
-	var err error
-
-	if fkdns, err = NewFakeDNSHolderConfigOnly(nil); err != nil {
-		return nil, errors.New("Unable to create Fake Dns Engine").Base(err)
-	}
-	err = fkdns.initialize(dns.FakeIPv4Pool, 65535)
-	if err != nil {
-		return nil, err
-	}
-	return fkdns, nil
-}
-
-func NewFakeDNSHolderConfigOnly(conf *FakeDnsPool) (*Holder, error) {
-	return &Holder{config: conf}, nil
-}
-
-func (fkdns *Holder) initializeFromConfig() error {
-	return fkdns.initialize(fkdns.config.IpPool, int(fkdns.config.LruSize))
-}
-
-func (fkdns *Holder) initialize(ipPoolCidr string, lruSize int) error {
-	var ipRange *net.IPNet
-	var err error
-
-	if _, ipRange, err = net.ParseCIDR(ipPoolCidr); err != nil {
-		return errors.New("Unable to parse CIDR for Fake DNS IP assignment").Base(err)
-	}
-
-	ones, bits := ipRange.Mask.Size()
-	rooms := bits - ones
-	if math.Log2(float64(lruSize)) >= float64(rooms) {
-		return errors.New("LRU size is bigger than subnet size")
-	}
-	fkdns.domainToIP = cache.NewLru(lruSize)
-	fkdns.ipRange = ipRange
-	return nil
-}
-
-// GetFakeIPForDomain checks and generates a fake IP for a domain name
-func (fkdns *Holder) GetFakeIPForDomain(domain string) []net.Address {
-	fkdns.mu.Lock()
-	defer fkdns.mu.Unlock()
-	if v, ok := fkdns.domainToIP.Get(domain); ok {
-		return []net.Address{v.(net.Address)}
-	}
-	currentTimeMillis := uint64(time.Now().UnixMilli())
-	ones, bits := fkdns.ipRange.Mask.Size()
-	rooms := bits - ones
-	if rooms < 64 {
-		currentTimeMillis %= (uint64(1) << rooms)
-	}
-	bigIntIP := big.NewInt(0).SetBytes(fkdns.ipRange.IP)
-	bigIntIP = bigIntIP.Add(bigIntIP, new(big.Int).SetUint64(currentTimeMillis))
-	var ip net.Address
-	for {
-		ip = net.IPAddress(bigIntIP.Bytes())
-
-		// if we run for a long time, we may go back to beginning and start seeing the IP in use
-		if _, ok := fkdns.domainToIP.PeekKeyFromValue(ip); !ok {
-			break
-		}
-
-		bigIntIP = bigIntIP.Add(bigIntIP, big.NewInt(1))
-		if !fkdns.ipRange.Contains(bigIntIP.Bytes()) {
-			bigIntIP = big.NewInt(0).SetBytes(fkdns.ipRange.IP)
-		}
-	}
-	fkdns.domainToIP.Put(domain, ip)
-	return []net.Address{ip}
-}
-
-// GetDomainFromFakeDNS checks if an IP is a fake IP and have corresponding domain name
-func (fkdns *Holder) GetDomainFromFakeDNS(ip net.Address) string {
-	if !ip.Family().IsIP() || !fkdns.ipRange.Contains(ip.IP()) {
-		return ""
-	}
-	if k, ok := fkdns.domainToIP.GetKeyFromValue(ip); ok {
-		return k.(string)
-	}
-	errors.LogInfo(context.Background(), "A fake ip request to ", ip, ", however there is no matching domain name in fake DNS")
-	return ""
-}
-
-type HolderMulti struct {
-	holders []*Holder
-
-	config *FakeDnsPoolMulti
-}
-
-func (h *HolderMulti) IsIPInIPPool(ip net.Address) bool {
-	if ip.Family().IsDomain() {
-		return false
-	}
-	for _, v := range h.holders {
-		if v.IsIPInIPPool(ip) {
+	for _, p := range e.pools {
+		if p.network.Contains(ip.IP()) {
 			return true
 		}
 	}
 	return false
 }
 
-func (h *HolderMulti) GetFakeIPForDomain3(domain string, ipv4, ipv6 bool) []net.Address {
-	var ret []net.Address
-	for _, v := range h.holders {
-		ret = append(ret, v.GetFakeIPForDomain3(domain, ipv4, ipv6)...)
+func (e *Engine) GetFakeIPForDomain(domain string, ipv4, ipv6 bool) []net.Address {
+	var ips []net.Address
+	for _, p := range e.pools {
+		isIPv4 := p.network.IP.To4() != nil
+		if (isIPv4 && ipv4) || (!isIPv4 && ipv6) {
+			ips = append(ips, p.allocate(domain))
+		}
 	}
-	return ret
+	return ips
 }
 
-func (h *HolderMulti) GetFakeIPForDomain(domain string) []net.Address {
-	var ret []net.Address
-	for _, v := range h.holders {
-		ret = append(ret, v.GetFakeIPForDomain(domain)...)
+func (p *pool) allocate(domain string) net.Address {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if ip, ok := p.mappings.Get(domain); ok {
+		return ip.(net.Address)
 	}
-	return ret
+
+	// Probe the host bits starting at the current millisecond. Keep the
+	// full address width, including leading zeroes, when wrapping the pool.
+	ip := make(net.IP, len(p.network.IP))
+	for offset := uint64(time.Now().UnixMilli()); ; offset++ {
+		n := offset
+		for i := len(ip) - 1; i >= 0; i-- {
+			ip[i] = p.network.IP[i] | (byte(n) &^ p.network.Mask[i])
+			n >>= 8
+		}
+		addr := net.IPAddress(ip)
+		if _, used := p.mappings.PeekKeyFromValue(addr); !used {
+			p.mappings.Put(domain, addr)
+			return addr
+		}
+	}
 }
 
-func (h *HolderMulti) GetDomainFromFakeDNS(ip net.Address) string {
-	for _, v := range h.holders {
-		if domain := v.GetDomainFromFakeDNS(ip); domain != "" {
-			return domain
+func (e *Engine) GetDomainFromFakeDNS(ip net.Address) string {
+	if !ip.Family().IsIP() {
+		return ""
+	}
+	for _, p := range e.pools {
+		if p.network.Contains(ip.IP()) {
+			if domain, ok := p.mappings.GetKeyFromValue(ip); ok {
+				return domain.(string)
+			}
 		}
 	}
 	return ""
-}
-
-func (h *HolderMulti) Start() error {
-	for _, v := range h.holders {
-		if v.config != nil && v.config.IpPool != "" && v.config.LruSize != 0 {
-			if err := v.Start(); err != nil {
-				return errors.New("Cannot start all fake dns pools").Base(err)
-			}
-		} else {
-			return errors.New("invalid fakeDNS setting")
-		}
-	}
-	return nil
-}
-
-func (h *HolderMulti) Close() error {
-	var errs []error
-	for _, v := range h.holders {
-		errs = append(errs, v.Close())
-	}
-	return errors.Combine(errs...)
-}
-
-func (h *HolderMulti) createHolderGroups() error {
-	for _, v := range h.config.Pools {
-		holder, err := NewFakeDNSHolderConfigOnly(v)
-		if err != nil {
-			return err
-		}
-		h.holders = append(h.holders, holder)
-	}
-	return nil
-}
-
-func NewFakeDNSHolderMulti(conf *FakeDnsPoolMulti) (*HolderMulti, error) {
-	holderMulti := &HolderMulti{config: conf}
-	if err := holderMulti.createHolderGroups(); err != nil {
-		return nil, err
-	}
-	return holderMulti, nil
 }

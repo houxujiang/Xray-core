@@ -4,14 +4,14 @@ import (
 	"context"
 	"strings"
 
-	"github.com/xtls/xray-core/app/dns/types"
+	"github.com/xtls/xray-core/app/dns/fakedns"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 )
 
-func sniffFakeDNS(ctx context.Context, engine dns.FakeDNSEngine, target net.Destination) (SniffResult, error) {
+func sniffFakeDNS(ctx context.Context, engine *fakedns.Engine, target net.Destination) (SniffResult, error) {
 	if target.Network == net.Network_TCP || target.Network == net.Network_UDP {
 		if domain := engine.GetDomainFromFakeDNS(target.Address); domain != "" {
 			errors.LogInfo(ctx, "fake dns got domain: ", domain, " for ip: ", target.Address)
@@ -21,7 +21,7 @@ func sniffFakeDNS(ctx context.Context, engine dns.FakeDNSEngine, target net.Dest
 	return nil, common.ErrNoClue
 }
 
-func newFakeDNSSniffer(engine dns.FakeDNSEngine) protocolSnifferWithMetadata {
+func newFakeDNSSniffer(engine *fakedns.Engine) protocolSnifferWithMetadata {
 	return protocolSnifferWithMetadata{protocolSniffer: func(ctx context.Context, _ []byte) (SniffResult, error) {
 		outbounds := session.OutboundsFromContext(ctx)
 		return sniffFakeDNS(ctx, engine, outbounds[len(outbounds)-1].Target)
@@ -57,7 +57,7 @@ func (f DNSThenOthersSniffResult) Domain() string {
 	return f.domainName
 }
 
-func newFakeDNSThenOthers(engine dns.FakeDNSEngine, others []protocolSnifferWithMetadata) protocolSnifferWithMetadata {
+func newFakeDNSThenOthers(engine *fakedns.Engine, others []protocolSnifferWithMetadata) protocolSnifferWithMetadata {
 	return protocolSnifferWithMetadata{protocolSniffer: func(ctx context.Context, payload []byte) (SniffResult, error) {
 		outbounds := session.OutboundsFromContext(ctx)
 		target := outbounds[len(outbounds)-1].Target

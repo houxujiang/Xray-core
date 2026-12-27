@@ -74,8 +74,7 @@ type appConfig struct {
 	outbound    *proxyman.OutboundConfig
 	dispatcher  *dispatcher.Config
 	dns         *dns.Config
-	fakeDNS     *fakedns.FakeDnsPool
-	fakePools   *fakedns.FakeDnsPoolMulti
+	fakeDNS     *fakedns.FakeDnsPoolMulti
 	router      *router.Config
 	observer    *observatory.Config
 	burst       *burst.Config
@@ -92,6 +91,9 @@ func decodeApps(config *Config) (appConfig, error) {
 		cfg, err := message.GetInstance()
 		if err != nil {
 			return apps, err
+		}
+		if pool, ok := cfg.(*fakedns.FakeDnsPool); ok {
+			cfg = &fakedns.FakeDnsPoolMulti{Pools: []*fakedns.FakeDnsPool{pool}}
 		}
 		if seen[message.Type] {
 			return apps, errors.New("duplicate app configuration: ", message.Type)
@@ -114,10 +116,11 @@ func decodeApps(config *Config) (appConfig, error) {
 			apps.dispatcher = cfg
 		case *dns.Config:
 			apps.dns = cfg
-		case *fakedns.FakeDnsPool:
-			apps.fakeDNS = cfg
 		case *fakedns.FakeDnsPoolMulti:
-			apps.fakePools = cfg
+			if apps.fakeDNS != nil {
+				return apps, errors.New("duplicate FakeDNS configuration")
+			}
+			apps.fakeDNS = cfg
 		case *router.Config:
 			apps.router = cfg
 		case *observatory.Config:
@@ -134,9 +137,6 @@ func decodeApps(config *Config) (appConfig, error) {
 		default:
 			return apps, errors.New("unsupported app configuration: ", message.Type)
 		}
-	}
-	if apps.fakeDNS != nil && apps.fakePools != nil {
-		return apps, errors.New("duplicate FakeDNS configuration")
 	}
 	return apps, nil
 }
@@ -199,21 +199,11 @@ func initInstanceWithConfig(s *Instance, apps appConfig, config *Config) error {
 	}
 	s.AddComponents(s.Policy, s.Stats)
 
-	switch {
-	case apps.fakeDNS != nil:
-		holder, err := fakedns.NewFakeDNSHolderConfigOnly(apps.fakeDNS)
+	if apps.fakeDNS != nil {
+		s.FakeDNS, err = fakedns.New(apps.fakeDNS)
 		if err != nil {
 			return err
 		}
-		s.FakeDNS = holder
-		s.AddComponents(holder)
-	case apps.fakePools != nil:
-		holder, err := fakedns.NewFakeDNSHolderMulti(apps.fakePools)
-		if err != nil {
-			return err
-		}
-		s.FakeDNS = holder
-		s.AddComponents(holder)
 	}
 
 	s.Inbound, err = inbound.New(ctx, apps.inbound)

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xtls/xray-core/app/dns/types"
+	"github.com/xtls/xray-core/app/dns/fakedns"
 	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/app/router"
@@ -99,11 +99,11 @@ type Dispatcher struct {
 	router *router.Router
 	policy *policy.Instance
 	stats  *stats.Instance
-	fdns   dns.FakeDNSEngine
+	fdns   *fakedns.Engine
 }
 
 // Init initializes Dispatcher.
-func (d *Dispatcher) Init(om outbound.Manager, router *router.Router, pm *policy.Instance, sm *stats.Instance, fakeDNS dns.FakeDNSEngine) {
+func (d *Dispatcher) Init(om outbound.Manager, router *router.Router, pm *policy.Instance, sm *stats.Instance, fakeDNS *fakedns.Engine) {
 	d.ohm = om
 	d.router = router
 	d.policy = pm

@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/uuid"
@@ -14,37 +13,66 @@ import (
 
 var ipPrefix = "198.1"
 
-func TestNewFakeDnsHolder(_ *testing.T) {
-	_, err := NewFakeDNSHolder()
-	common.Must(err)
+func newTestEngine(t *testing.T, cidr string, size int64) *Engine {
+	t.Helper()
+	e, err := New(&FakeDnsPoolMulti{Pools: []*FakeDnsPool{{IpPool: cidr, LruSize: size}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
 }
 
-func TestFakeDnsHolderCreateMapping(t *testing.T) {
-	fkdns, err := NewFakeDNSHolder()
-	common.Must(err)
+func TestInvalidPools(t *testing.T) {
+	for _, config := range []*FakeDnsPoolMulti{
+		nil,
+		{},
+		{Pools: []*FakeDnsPool{nil}},
+		{Pools: []*FakeDnsPool{{IpPool: "bad", LruSize: 1}}},
+		{Pools: []*FakeDnsPool{{IpPool: FakeIPv4Pool, LruSize: -1}}},
+		{Pools: []*FakeDnsPool{{IpPool: FakeIPv4Pool, LruSize: 1}, {IpPool: "192.0.2.0/30", LruSize: 4}}},
+	} {
+		if _, err := New(config); err == nil {
+			t.Fatalf("accepted invalid pools: %v", config)
+		}
+	}
+}
 
-	addr := fkdns.GetFakeIPForDomain("fakednstest.example.com")
+func TestPoolWrap(t *testing.T) {
+	for _, cidr := range []string{"0.0.0.0/30", "::/126"} {
+		e := newTestEngine(t, cidr, 3)
+		for i := range 12 {
+			name := strconv.Itoa(i)
+			addr := e.GetFakeIPForDomain(name, true, true)[0]
+			if !e.IsIPInIPPool(addr) || e.GetDomainFromFakeDNS(addr) != name {
+				t.Fatalf("pool %s: invalid address %v for %s", cidr, addr, name)
+			}
+		}
+	}
+}
+
+func TestEngineCreateMapping(t *testing.T) {
+	fkdns := newTestEngine(t, FakeIPv4Pool, 65535)
+
+	addr := fkdns.GetFakeIPForDomain("fakednstest.example.com", true, true)
 	assert.Equal(t, ipPrefix, addr[0].IP().String()[0:len(ipPrefix)])
 }
 
-func TestFakeDnsHolderCreateMappingMany(t *testing.T) {
-	fkdns, err := NewFakeDNSHolder()
-	common.Must(err)
+func TestEngineCreateMappingMany(t *testing.T) {
+	fkdns := newTestEngine(t, FakeIPv4Pool, 65535)
 
-	addr := fkdns.GetFakeIPForDomain("fakednstest.example.com")
+	addr := fkdns.GetFakeIPForDomain("fakednstest.example.com", true, true)
 	assert.Equal(t, ipPrefix, addr[0].IP().String()[0:len(ipPrefix)])
 
-	addr2 := fkdns.GetFakeIPForDomain("fakednstest2.example.com")
+	addr2 := fkdns.GetFakeIPForDomain("fakednstest2.example.com", true, true)
 	assert.Equal(t, ipPrefix, addr2[0].IP().String()[0:len(ipPrefix)])
 	assert.NotEqual(t, addr[0].IP().String(), addr2[0].IP().String())
 }
 
-func TestFakeDnsHolderCreateMappingManyAndResolve(t *testing.T) {
-	fkdns, err := NewFakeDNSHolder()
-	common.Must(err)
+func TestEngineCreateMappingManyAndResolve(t *testing.T) {
+	fkdns := newTestEngine(t, FakeIPv4Pool, 65535)
 
-	addr := fkdns.GetFakeIPForDomain("fakednstest.example.com")
-	addr2 := fkdns.GetFakeIPForDomain("fakednstest2.example.com")
+	addr := fkdns.GetFakeIPForDomain("fakednstest.example.com", true, true)
+	addr2 := fkdns.GetFakeIPForDomain("fakednstest2.example.com", true, true)
 
 	{
 		result := fkdns.GetDomainFromFakeDNS(addr[0])
@@ -57,18 +85,16 @@ func TestFakeDnsHolderCreateMappingManyAndResolve(t *testing.T) {
 	}
 }
 
-func TestFakeDnsHolderCreateMappingManySingleDomain(t *testing.T) {
-	fkdns, err := NewFakeDNSHolder()
-	common.Must(err)
+func TestEngineCreateMappingManySingleDomain(t *testing.T) {
+	fkdns := newTestEngine(t, FakeIPv4Pool, 65535)
 
-	addr := fkdns.GetFakeIPForDomain("fakednstest.example.com")
-	addr2 := fkdns.GetFakeIPForDomain("fakednstest.example.com")
+	addr := fkdns.GetFakeIPForDomain("fakednstest.example.com", true, true)
+	addr2 := fkdns.GetFakeIPForDomain("fakednstest.example.com", true, true)
 	assert.Equal(t, addr[0].IP().String(), addr2[0].IP().String())
 }
 
 func TestGetFakeIPForDomainConcurrently(t *testing.T) {
-	fkdns, err := NewFakeDNSHolder()
-	common.Must(err)
+	fkdns := newTestEngine(t, FakeIPv4Pool, 65535)
 
 	total := 200
 	addr := make([][]net.Address, total)
@@ -84,26 +110,18 @@ func TestGetFakeIPForDomainConcurrently(t *testing.T) {
 	}
 }
 
-func testGetFakeIP(index int, addr [][]net.Address, fkdns *Holder) func() error {
+func testGetFakeIP(index int, addr [][]net.Address, fkdns *Engine) func() error {
 	return func() error {
-		addr[index] = fkdns.GetFakeIPForDomain("fakednstest" + strconv.Itoa(index) + ".example.com")
+		addr[index] = fkdns.GetFakeIPForDomain("fakednstest"+strconv.Itoa(index)+".example.com", true, true)
 		return nil
 	}
 }
 
-func TestFakeDnsHolderCreateMappingAndRollOver(t *testing.T) {
-	fkdns, err := NewFakeDNSHolderConfigOnly(&FakeDnsPool{
-		IpPool:  dns.FakeIPv4Pool,
-		LruSize: 256,
-	})
-	common.Must(err)
+func TestEngineCreateMappingAndRollOver(t *testing.T) {
+	fkdns := newTestEngine(t, FakeIPv4Pool, 256)
 
-	err = fkdns.Start()
-
-	common.Must(err)
-
-	addr := fkdns.GetFakeIPForDomain("fakednstest.example.com")
-	addr2 := fkdns.GetFakeIPForDomain("fakednstest2.example.com")
+	addr := fkdns.GetFakeIPForDomain("fakednstest.example.com", true, true)
+	addr2 := fkdns.GetFakeIPForDomain("fakednstest2.example.com", true, true)
 
 	for i := 0; i <= 8192; i++ {
 		{
@@ -119,7 +137,7 @@ func TestFakeDnsHolderCreateMappingAndRollOver(t *testing.T) {
 		{
 			uuid := uuid.New()
 			domain := uuid.String() + ".fakednstest.example.com"
-			tempAddr := fkdns.GetFakeIPForDomain(domain)
+			tempAddr := fkdns.GetFakeIPForDomain(domain, true, true)
 			rsaddr := tempAddr[0].IP().String()
 
 			result := fkdns.GetDomainFromFakeDNS(net.ParseAddress(rsaddr))
@@ -129,7 +147,7 @@ func TestFakeDnsHolderCreateMappingAndRollOver(t *testing.T) {
 }
 
 func TestFakeDNSMulti(t *testing.T) {
-	fakeMulti, err := NewFakeDNSHolderMulti(
+	fakeMulti, err := New(
 		&FakeDnsPoolMulti{
 			Pools: []*FakeDnsPool{{
 				IpPool:  "240.0.0.0/12",
@@ -141,13 +159,6 @@ func TestFakeDNSMulti(t *testing.T) {
 		},
 	)
 	common.Must(err)
-
-	err = fakeMulti.Start()
-
-	common.Must(err)
-
-	assert.Nil(t, err, "Should not throw error")
-	_ = fakeMulti
 
 	t.Run("checkInRange", func(t *testing.T) {
 		t.Run("ipv4", func(t *testing.T) {
@@ -173,7 +184,7 @@ func TestFakeDNSMulti(t *testing.T) {
 	})
 
 	t.Run("allocateTwoAddressForTwoPool", func(t *testing.T) {
-		address := fakeMulti.GetFakeIPForDomain("fakednstest.example.com")
+		address := fakeMulti.GetFakeIPForDomain("fakednstest.example.com", true, true)
 		assert.Len(t, address, 2, "should be 2 address one for each pool")
 		t.Run("eachOfThemShouldResolve:0", func(t *testing.T) {
 			domain := fakeMulti.GetDomainFromFakeDNS(address[0])
@@ -187,17 +198,17 @@ func TestFakeDNSMulti(t *testing.T) {
 
 	t.Run("understandIPTypeSelector", func(t *testing.T) {
 		t.Run("ipv4", func(t *testing.T) {
-			address := fakeMulti.GetFakeIPForDomain3("fakednstestipv4.example.com", true, false)
+			address := fakeMulti.GetFakeIPForDomain("fakednstestipv4.example.com", true, false)
 			assert.Len(t, address, 1, "should be 1 address")
 			assert.True(t, address[0].Family().IsIPv4())
 		})
 		t.Run("ipv6", func(t *testing.T) {
-			address := fakeMulti.GetFakeIPForDomain3("fakednstestipv6.example.com", false, true)
+			address := fakeMulti.GetFakeIPForDomain("fakednstestipv6.example.com", false, true)
 			assert.Len(t, address, 1, "should be 1 address")
 			assert.True(t, address[0].Family().IsIPv6())
 		})
 		t.Run("ipv46", func(t *testing.T) {
-			address := fakeMulti.GetFakeIPForDomain3("fakednstestipv46.example.com", true, true)
+			address := fakeMulti.GetFakeIPForDomain("fakednstestipv46.example.com", true, true)
 			assert.Len(t, address, 2, "should be 2 address")
 			assert.True(t, address[0].Family().IsIPv4())
 			assert.True(t, address[1].Family().IsIPv6())
