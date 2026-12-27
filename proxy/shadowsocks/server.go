@@ -99,30 +99,36 @@ func (s *Server) Process(ctx context.Context, network net.Network, conn stat.Con
 	}
 }
 
-func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dispatcher *dispatcher.Dispatcher) error {
-	udpServer := dispatcher.NewUDPDispatcher()
-	go func() {
-		writer := UDPWriter{Writer: conn}
-		for {
-			ctx, _, mb, err := udpServer.ReadBatch()
-			if err != nil {
-				return
-			}
-			writer.Request = protocol.RequestHeaderFromContext(ctx)
-			if writer.Request == nil {
-				errors.LogWarning(ctx, "missing UDP request header")
-				buf.ReleaseMulti(mb)
-				continue
-			}
-			udp.WriteDatagrams(ctx, &writer, mb)
+func writeUDPResponses(udpServer *dispatcher.UDPDispatcher, conn stat.Connection) {
+	writer := UDPWriter{Writer: conn}
+	for {
+		ctx, _, mb, err := udpServer.ReadBatch()
+		if err != nil {
+			return
 		}
-	}()
-	defer udpServer.Close()
+		writer.Request = protocol.RequestHeaderFromContext(ctx)
+		if writer.Request == nil {
+			errors.LogWarning(ctx, "missing UDP request header")
+			buf.ReleaseMulti(mb)
+			continue
+		}
+		udp.WriteDatagrams(ctx, &writer, mb)
+	}
+}
 
+func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, d *dispatcher.Dispatcher) error {
 	inbound := session.InboundFromContext(ctx)
+	validator := s.validator
+	if inbound.User != nil {
+		validator = NewValidator(ctx)
+		if err := validator.Add(inbound.User); err != nil {
+			return err
+		}
+	}
+
+	var udpServer *dispatcher.UDPDispatcher
 	var dest net.Destination
 	var userCtx context.Context
-	validator := s.validator
 	reader := buf.NewPacketReader(conn)
 	for {
 		mpayload, err := reader.ReadMultiBuffer()
@@ -134,14 +140,6 @@ func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dis
 			if ctx.Err() != nil || (userCtx != nil && userCtx.Err() != nil) {
 				buf.ReleaseMulti(mpayload[i:])
 				return nil
-			}
-			// After authentication this source session belongs to a single user.
-			if inbound.User != nil && validator == s.validator {
-				validator = NewValidator(ctx)
-				if err := validator.Add(inbound.User); err != nil {
-					buf.ReleaseMulti(mpayload[i:])
-					return err
-				}
 			}
 			request, data, err := DecodeUDPPacket(validator, payload)
 			if err != nil {
@@ -159,15 +157,27 @@ func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dis
 			}
 
 			destination := request.Destination()
-			if userCtx == nil {
+			if udpServer == nil {
+				// Only the first authenticated packet binds the source and starts the reader.
 				if !s.validator.bindUDP(request.User, conn) {
 					buf.ReleaseMulti(mpayload[i:])
 					return nil
 				}
 				defer s.validator.unbindUDP(request.User, conn)
-				dest = destination
-				inbound.User = request.User
+
+				if inbound.User == nil {
+					inbound.User = request.User
+					validator = NewValidator(ctx)
+					if err := validator.Add(inbound.User); err != nil {
+						buf.ReleaseMulti(mpayload[i:])
+						return err
+					}
+				}
 				userCtx = request.User.Account.(*MemoryAccount).Ctx
+				dest = destination
+				udpServer = d.NewUDPDispatcher()
+				defer udpServer.Close()
+				go writeUDPResponses(udpServer, conn)
 			}
 
 			currentPacketCtx := ctx

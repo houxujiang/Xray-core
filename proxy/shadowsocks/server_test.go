@@ -43,10 +43,14 @@ func TestRemoveUserClosesUDPSessions(t *testing.T) {
 		defer conn.Close()
 		clients[i] = client
 		done[i] = make(chan error, 1)
-		sessionCtx := session.ContextWithInbound(ctx, new(session.Inbound))
+		inbound := new(session.Inbound)
+		if i == 1 {
+			inbound.User = users[0]
+		}
+		sessionCtx := session.ContextWithInbound(ctx, inbound)
 		go func() { done[i] <- server.Process(sessionCtx, net.Network_UDP, conn, d) }()
 	}
-	probe := func(client gonet.Conn, user *protocol.MemoryUser) {
+	send := func(client gonet.Conn, user *protocol.MemoryUser) {
 		t.Helper()
 		packet, err := shadowsocks.EncodeUDPPacket(&protocol.RequestHeader{User: user, Address: net.LocalHostIP, Port: 53}, []byte("probe"))
 		if err != nil {
@@ -57,11 +61,23 @@ func TestRemoveUserClosesUDPSessions(t *testing.T) {
 		if _, err := client.Write(packet.Bytes()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := client.Read(make([]byte, buf.Size)); err != nil {
+	}
+	probe := func(client gonet.Conn, user *protocol.MemoryUser) {
+		t.Helper()
+		send(client, user)
+		reader := shadowsocks.UDPReader{Reader: client, User: user}
+		mb, err := reader.ReadMultiBuffer()
+		if err != nil {
 			t.Fatal(err)
+		}
+		defer buf.ReleaseMulti(mb)
+		if len(mb) != 1 || string(mb[0].Bytes()) != "probe" {
+			t.Fatal("unexpected UDP echo")
 		}
 	}
 	probe(clients[0], users[0])
+	// A preselected user must reject a different user's first packet.
+	send(clients[1], users[1])
 	probe(clients[1], users[0])
 	probe(clients[2], users[1])
 	if err := server.RemoveUser(ctx, users[0].Email); err != nil {
