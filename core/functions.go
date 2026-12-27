@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"sync/atomic"
 	"time"
 
 	"github.com/xtls/xray-core/app/dispatcher"
@@ -73,26 +74,54 @@ func DialUDP(ctx context.Context, v *Instance) (net.PacketConn, error) {
 	if dispatcher == nil {
 		return nil, errors.New("dispatcher is not configured")
 	}
-	c := &udpPacketConn{ctx: ctx, dispatcher: dispatcher.NewUDPDispatcher(16)}
-	c.stop = context.AfterFunc(ctx, func() { c.dispatcher.Close() })
+	c := &udpPacketConn{
+		ctx:        ctx,
+		dispatcher: dispatcher.NewUDPDispatcher(),
+		packets:    make(chan *buf.Buffer, 16),
+	}
+	c.stop = context.AfterFunc(ctx, c.shutdown)
 	return c, nil
 }
 
 type udpPacketConn struct {
-	dispatcher *dispatcher.UDPDispatcher
-	ctx        context.Context
-	stop       func() bool
+	dispatcher    *dispatcher.UDPDispatcher
+	ctx           context.Context
+	stop          func() bool
+	packets       chan *buf.Buffer
+	readerClaimed atomic.Bool
+}
+
+// PacketConn alone needs a bounded queue: ReadFrom can have multiple readers,
+// and a slow reader must not block the outbound.
+func (c *udpPacketConn) readResponses() {
+	defer close(c.packets)
+	for {
+		_, dest, mb, err := c.dispatcher.ReadBatch()
+		if err != nil {
+			return
+		}
+		for _, b := range mb {
+			if b.UDP == nil {
+				b.UDP = &dest
+			}
+			select {
+			case c.packets <- b:
+			default:
+				b.Release()
+			}
+		}
+	}
 }
 
 func (c *udpPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
-	packet, ok := <-c.dispatcher.Responses()
+	packet, ok := <-c.packets
 	if !ok {
 		return 0, nil, io.EOF
 	}
-	defer packet.Payload.Release()
-	return copy(p, packet.Payload.Bytes()), &net.UDPAddr{
-		IP:   packet.Source.Address.IP(),
-		Port: int(packet.Source.Port),
+	defer packet.Release()
+	return copy(p, packet.Bytes()), &net.UDPAddr{
+		IP:   packet.UDP.Address.IP(),
+		Port: int(packet.UDP.Port),
 	}, nil
 }
 
@@ -110,12 +139,28 @@ func (c *udpPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	if err := c.dispatcher.Dispatch(c.ctx, destination, buffer); err != nil {
 		return 0, err
 	}
+	if c.readerClaimed.CompareAndSwap(false, true) {
+		go c.readResponses()
+	}
 	return n, nil
+}
+
+func (c *udpPacketConn) shutdown() {
+	c.dispatcher.Close()
+	// If Close won the race with the first write, no reader will close the queue.
+	if c.readerClaimed.CompareAndSwap(false, true) {
+		close(c.packets)
+		return
+	}
+	for b := range c.packets {
+		b.Release()
+	}
 }
 
 func (c *udpPacketConn) Close() error {
 	c.stop()
-	return c.dispatcher.Close()
+	c.shutdown()
+	return nil
 }
 
 func (c *udpPacketConn) LocalAddr() net.Addr {

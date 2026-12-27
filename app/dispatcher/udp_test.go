@@ -2,9 +2,10 @@ package dispatcher_test
 
 import (
 	"context"
+	"io"
 	"sync/atomic"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
@@ -23,23 +24,22 @@ func (o *echoOutbound) Dispatch(_ context.Context, link *buf.Link) {
 
 func TestSameDestinationDispatching(t *testing.T) {
 	out := new(echoOutbound)
-	d := dispatchtest.New(t, out).NewUDPDispatcher(0)
+	d := dispatchtest.New(t, out).NewUDPDispatcher()
 	defer d.Close()
 	dest := net.UDPDestination(net.LocalHostIP, 53)
 	for i := 0; i < 6; i++ {
 		if err := d.Dispatch(t.Context(), dest, buf.FromBytes([]byte("abcd"))); err != nil {
 			t.Fatal(err)
 		}
-		select {
-		case packet := <-d.Responses():
-			got := string(packet.Payload.Bytes())
-			packet.Payload.Release()
-			if got != "abcd" || packet.Source != dest {
-				t.Fatalf("response %q from %v", got, packet.Source)
-			}
-		case <-time.After(3 * time.Second):
-			t.Fatal("missing UDP response")
+		_, source, mb, err := d.ReadBatch()
+		if err != nil {
+			t.Fatal(err)
 		}
+		if len(mb) != 1 || string(mb[0].Bytes()) != "abcd" || source != dest {
+			buf.ReleaseMulti(mb)
+			t.Fatal("invalid UDP echo")
+		}
+		buf.ReleaseMulti(mb)
 	}
 	if calls := out.calls.Load(); calls != 1 {
 		t.Fatalf("opened %d links, want one", calls)
@@ -47,7 +47,7 @@ func TestSameDestinationDispatching(t *testing.T) {
 }
 
 func TestCloseUDPWithUnreadResponse(t *testing.T) {
-	d := dispatchtest.New(t, new(echoOutbound)).NewUDPDispatcher(0)
+	d := dispatchtest.New(t, new(echoOutbound)).NewUDPDispatcher()
 	dest := net.UDPDestination(net.LocalHostIP, 53)
 	if err := d.Dispatch(t.Context(), dest, buf.FromBytes([]byte("unread"))); err != nil {
 		t.Fatal(err)
@@ -55,10 +55,56 @@ func TestCloseUDPWithUnreadResponse(t *testing.T) {
 	if err := d.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := <-d.Responses(); ok {
+	if _, _, _, err := d.ReadBatch(); err != io.EOF {
 		t.Fatal("response after Close")
 	}
 	if err := d.Dispatch(t.Context(), dest, buf.New()); err == nil {
 		t.Fatal("dispatch after Close")
 	}
+}
+
+func TestUDPReadAcrossLinks(t *testing.T) {
+	out := new(echoOutbound)
+	d := dispatchtest.New(t, out).NewUDPDispatcher()
+	defer d.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	first := net.UDPDestination(net.LocalHostIP, 53)
+	second := net.UDPDestination(net.LocalHostIP, 5353)
+	if err := d.Dispatch(ctx, first, buf.FromBytes([]byte("one"))); err != nil {
+		t.Fatal(err)
+	}
+	initial, _, mb, err := d.ReadBatch()
+	buf.ReleaseMulti(mb)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cancel()
+	if err := d.Dispatch(t.Context(), second, buf.FromBytes([]byte("two"))); err != nil {
+		t.Fatal(err)
+	}
+	next, dest, mb, err := d.ReadBatch()
+	defer buf.ReleaseMulti(mb)
+	if err != nil || dest != second || next == initial || next.Err() != nil || len(mb) != 1 || string(mb[0].Bytes()) != "two" {
+		t.Fatalf("read from replacement link: %v, %v, %v", dest, mb, err)
+	}
+	if got := out.calls.Load(); got != 2 {
+		t.Fatalf("opened %d links, want two", got)
+	}
+}
+
+func TestCloseUDPBeforeFirstDispatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := dispatchtest.New(t, new(echoOutbound)).NewUDPDispatcher()
+		go func() {
+			if _, _, _, err := d.ReadBatch(); err != io.EOF {
+				t.Errorf("ReadBatch returned %v, want EOF", err)
+			}
+		}()
+		synctest.Wait()
+		if err := d.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

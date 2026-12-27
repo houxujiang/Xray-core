@@ -27,7 +27,8 @@ type ClassicNameServer struct {
 	address         *net.Destination
 	requests        map[uint16]*udpDnsRequest
 	udpServer       *dispatcher.UDPDispatcher
-	readerDone      chan struct{}
+	reading         bool
+	reader          sync.WaitGroup
 	requestsCleanup *task.Periodic
 	reqID           uint32
 	clientIP        net.IP
@@ -40,7 +41,7 @@ type udpDnsRequest struct {
 
 // NewClassicNameServer creates udp server object for remote resolving.
 func NewClassicNameServer(address net.Destination, dispatcher *dispatcher.Dispatcher, disableCache bool, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) *ClassicNameServer {
-	return newClassicNameServer(address, dispatcher.NewUDPDispatcher(0), disableCache, serveStale, serveExpiredTTL, clientIP)
+	return newClassicNameServer(address, dispatcher.NewUDPDispatcher(), disableCache, serveStale, serveExpiredTTL, clientIP)
 }
 
 func newClassicNameServer(address net.Destination, server *dispatcher.UDPDispatcher, disableCache, serveStale bool, serveExpiredTTL uint32, clientIP net.IP) *ClassicNameServer {
@@ -69,12 +70,9 @@ func newClassicNameServer(address net.Destination, server *dispatcher.UDPDispatc
 func (s *ClassicNameServer) Close() error {
 	s.Lock()
 	s.requests = nil
-	done := s.readerDone
 	s.Unlock()
 	err := s.udpServer.Close()
-	if done != nil {
-		<-done
-	}
+	s.reader.Wait()
 	return errors.Combine(err, s.requestsCleanup.Close(), s.cacheController.Close())
 }
 
@@ -94,7 +92,7 @@ func NewUDPNameServer(url *url.URL, d *dispatcher.Dispatcher, local bool, disabl
 	if local {
 		server = dispatcher.NewLocalUDPDispatcher()
 	} else {
-		server = d.NewUDPDispatcher(0)
+		server = d.NewUDPDispatcher()
 	}
 	s := newClassicNameServer(net.UDPDestination(net.ParseAddress(url.Hostname()), port), server, disableCache, serveStale, serveExpiredTTL, clientIP)
 	if local {
@@ -137,9 +135,15 @@ func (s *ClassicNameServer) RequestsCleanup() error {
 }
 
 func (s *ClassicNameServer) readResponses() {
-	defer close(s.readerDone)
-	for packet := range s.udpServer.Responses() {
-		s.handleResponse(packet.Ctx, packet.Payload)
+	defer s.reader.Done()
+	for {
+		ctx, _, mb, err := s.udpServer.ReadBatch()
+		if err != nil {
+			return
+		}
+		for _, payload := range mb {
+			s.handleResponse(ctx, payload)
+		}
 	}
 }
 
@@ -204,8 +208,9 @@ func (s *ClassicNameServer) send(req *udpDnsRequest) error {
 		return io.ErrClosedPipe
 	}
 	// A partially constructed DNS instance must not own a running receiver.
-	if s.readerDone == nil {
-		s.readerDone = make(chan struct{})
+	if !s.reading {
+		s.reading = true
+		s.reader.Add(1)
 		go s.readResponses()
 	}
 	id := req.msg.ID

@@ -5,7 +5,6 @@ import (
 	goerrors "errors"
 	"io"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/xtls/xray-core/common"
@@ -16,18 +15,12 @@ import (
 	"github.com/xtls/xray-core/transport/internet"
 )
 
-// UDPResponse carries the request context of the link that received the datagram.
-type UDPResponse struct {
-	Ctx     context.Context
-	Payload *buf.Buffer
-	Source  net.Destination
-}
-
 type udpConnEntry struct {
 	link   *buf.Link
 	timer  *signal.ActivityTimer
 	cancel context.CancelFunc
-	closed atomic.Bool
+	ctx    context.Context
+	dest   net.Destination
 }
 
 func (c *udpConnEntry) Close() error {
@@ -36,54 +29,43 @@ func (c *udpConnEntry) Close() error {
 }
 
 func (c *udpConnEntry) terminate() {
-	if c.closed.Swap(true) {
-		panic("terminate called more than once")
-	}
 	c.cancel()
 	common.Interrupt(c.link.Reader)
 	common.Interrupt(c.link.Writer)
 }
 
-// UDPDispatcher reuses one link until it expires. The caller owns response buffers.
+// UDPDispatcher reuses one link at a time. Its single reader follows link
+// replacements until Close interrupts the active link and wakes any waiter.
 type UDPDispatcher struct {
 	mu         sync.Mutex
+	ready      sync.Cond
 	conn       *udpConnEntry
 	dispatcher *Dispatcher
 	local      bool
-	responses  chan UDPResponse
-	readers    sync.WaitGroup
 	closed     bool
 }
 
-// NewUDPDispatcher delivers responses synchronously when queueSize is zero.
-// PacketConn uses a bounded queue and drops datagrams when its reader falls behind.
-func (d *Dispatcher) NewUDPDispatcher(queueSize int) *UDPDispatcher {
-	return &UDPDispatcher{dispatcher: d, responses: make(chan UDPResponse, queueSize)}
+func (d *Dispatcher) NewUDPDispatcher() *UDPDispatcher {
+	v := &UDPDispatcher{dispatcher: d}
+	v.ready.L = &v.mu
+	return v
 }
 
 func NewLocalUDPDispatcher() *UDPDispatcher {
-	return &UDPDispatcher{local: true, responses: make(chan UDPResponse)}
+	v := &UDPDispatcher{local: true}
+	v.ready.L = &v.mu
+	return v
 }
 
-func (v *UDPDispatcher) Responses() <-chan UDPResponse { return v.responses }
-
-// Close closes the active dispatched link and prevents new ones from being created.
 func (v *UDPDispatcher) Close() error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.closed {
-		return nil
-	}
 	v.closed = true
 	if v.conn != nil {
 		v.conn.Close()
 		v.conn = nil
 	}
-	v.readers.Wait()
-	close(v.responses)
-	for packet := range v.responses {
-		packet.Payload.Release()
-	}
+	v.ready.Broadcast()
 	return nil
 }
 
@@ -115,8 +97,12 @@ func (v *UDPDispatcher) getLink(ctx context.Context, dest net.Destination) (*udp
 		return nil, io.ErrClosedPipe
 	}
 
-	if v.conn != nil && !v.conn.closed.Load() {
-		return v.conn, nil
+	if v.conn != nil {
+		if v.conn.ctx.Err() == nil {
+			return v.conn, nil
+		}
+		v.conn.Close()
+		v.conn = nil
 	}
 
 	errors.LogInfo(ctx, "establishing new connection for ", dest)
@@ -130,19 +116,19 @@ func (v *UDPDispatcher) getLink(ctx context.Context, dest net.Destination) (*udp
 	}
 
 	entry := &udpConnEntry{
+		ctx:    ctx,
+		dest:   dest,
 		link:   link,
 		cancel: cancel,
 	}
 
 	entry.timer = signal.CancelAfterInactivity(ctx, entry.terminate, time.Minute)
 	v.conn = entry
-	v.readers.Add(1)
-	go v.readResponses(ctx, entry, dest)
+	v.ready.Signal()
 	return entry, nil
 }
 
 func (v *UDPDispatcher) Dispatch(ctx context.Context, destination net.Destination, payload *buf.Buffer) error {
-	// TODO: Add user to destString
 	errors.LogDebug(ctx, "dispatch request to: ", destination)
 
 	conn, err := v.getLink(ctx, destination)
@@ -159,51 +145,30 @@ func (v *UDPDispatcher) Dispatch(ctx context.Context, destination net.Destinatio
 	return nil
 }
 
-func (v *UDPDispatcher) readResponses(ctx context.Context, conn *udpConnEntry, dest net.Destination) {
-	defer v.readers.Done()
-	defer conn.Close()
-
-	input := conn.link.Reader
-	timer := conn.timer
-
+// ReadBatch returns the context and default source of the link that received
+// the batch. The caller owns all buffers. Only closing the dispatcher ends the
+// session; a read error retires just that link until the next Dispatch.
+func (v *UDPDispatcher) ReadBatch() (context.Context, net.Destination, buf.MultiBuffer, error) {
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		default:
+		v.mu.Lock()
+		for !v.closed && (v.conn == nil || v.conn.ctx.Err() != nil) {
+			v.ready.Wait()
+		}
+		conn := v.conn
+		v.mu.Unlock()
+		if conn == nil {
+			return nil, net.Destination{}, nil, io.EOF
 		}
 
-		mb, err := input.ReadMultiBuffer()
-		if err != nil {
-			buf.ReleaseMulti(mb)
-			if conn.closed.Load() {
-				errors.LogDebugInner(ctx, err, "UDP input closed locally")
-			} else if !goerrors.Is(err, io.EOF) {
-				errors.LogInfoInner(ctx, err, "failed to handle UDP input")
-			}
-			return
+		mb, err := conn.link.Reader.ReadMultiBuffer()
+		if err == nil && conn.ctx.Err() == nil {
+			conn.timer.Update()
+			return conn.ctx, conn.dest, mb, nil
 		}
-		timer.Update()
-		for i, b := range mb {
-			source := dest
-			if b.UDP != nil {
-				source = *b.UDP
-			}
-			packet := UDPResponse{Ctx: ctx, Payload: b, Source: source}
-			if cap(v.responses) > 0 {
-				select {
-				case v.responses <- packet:
-				default:
-					b.Release()
-				}
-				continue
-			}
-			select {
-			case v.responses <- packet:
-			case <-ctx.Done():
-				buf.ReleaseMulti(mb[i:])
-				return
-			}
+		buf.ReleaseMulti(mb)
+		if err != nil && conn.ctx.Err() == nil && !goerrors.Is(err, io.EOF) {
+			errors.LogInfoInner(conn.ctx, err, "failed to handle UDP input")
 		}
+		conn.Close()
 	}
 }

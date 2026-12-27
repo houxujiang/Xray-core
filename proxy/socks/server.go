@@ -189,38 +189,26 @@ func (s *Server) processTCP(ctx context.Context, conn stat.Connection, dispatche
 }
 
 func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dispatcher *dispatcher.Dispatcher) error {
-	udpServer := dispatcher.NewUDPDispatcher(0)
+	udpServer := dispatcher.NewUDPDispatcher()
 	go func() {
-		for packet := range udpServer.Responses() {
-			ctx := packet.Ctx
-
-			payload := packet.Payload
-			errors.LogDebug(ctx, "writing back UDP response with ", payload.Len(), " bytes")
-
+		for {
+			ctx, _, mb, err := udpServer.ReadBatch()
+			if err != nil {
+				return
+			}
 			request := protocol.RequestHeaderFromContext(ctx)
 			if request == nil {
-				payload.Release()
+				errors.LogWarning(ctx, "missing UDP request header")
+				buf.ReleaseMulti(mb)
 				continue
 			}
-
-			if payload.UDP != nil {
-				request = &protocol.RequestHeader{
-					User:    request.User,
-					Address: payload.UDP.Address,
-					Port:    payload.UDP.Port,
+			writer := UDPWriter{Writer: conn, Request: request}
+			// A failed datagram must not discard the rest of the batch.
+			for i := range mb {
+				if err := writer.WriteMultiBuffer(mb[i : i+1]); err != nil {
+					errors.LogWarningInner(ctx, err, "failed to write UDP response")
 				}
 			}
-
-			udpMessage, err := EncodeUDPPacket(request, payload.Bytes())
-			payload.Release()
-
-			if err != nil {
-				errors.LogWarningInner(ctx, err, "failed to write UDP response")
-				continue
-			}
-
-			conn.Write(udpMessage.Bytes())
-			udpMessage.Release()
 		}
 	}()
 	defer udpServer.Close()

@@ -244,22 +244,20 @@ func (s *Server) handleUDPPayload(ctx context.Context, sessionPolicy policy.Sess
 	defer cancel()
 	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
 	defer timer.SetTimeout(0)
-	udpServer := dispatcher.NewUDPDispatcher(0)
+	udpServer := dispatcher.NewUDPDispatcher()
 	go func() {
-		for packet := range udpServer.Responses() {
-			ctx := packet.Ctx
-
-			udpPayload := packet.Payload
-			if udpPayload.UDP == nil {
-				udpPayload.UDP = &packet.Source
+		for {
+			ctx, dest, mb, err := udpServer.ReadBatch()
+			if err != nil {
+				return
 			}
-
-			if err := clientWriter.WriteMultiBuffer(buf.MultiBuffer{udpPayload}); err != nil {
+			clientWriter.Target = dest
+			if err := clientWriter.WriteMultiBuffer(mb); err != nil {
 				errors.LogWarningInner(ctx, err, "failed to write response")
 				cancel()
-			} else {
-				timer.Update()
+				return
 			}
+			timer.Update()
 		}
 	}()
 	defer udpServer.Close()

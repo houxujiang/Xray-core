@@ -6,16 +6,19 @@ import (
 	"crypto/rand"
 	"io"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
 	core "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/proxy/freedom"
+	"github.com/xtls/xray-core/testing/dispatchtest"
 	"github.com/xtls/xray-core/testing/servers/tcp"
 	"github.com/xtls/xray-core/testing/servers/udp"
 	"google.golang.org/protobuf/proto"
@@ -234,4 +237,83 @@ func TestXrayDialUDP(t *testing.T) {
 			t.Error(r)
 		}
 	}
+}
+
+type udpBurst struct {
+	dispatchtest.Handler
+	drained chan struct{}
+}
+
+func (o *udpBurst) Dispatch(ctx context.Context, link *buf.Link) {
+	mb, err := link.Reader.ReadMultiBuffer()
+	if err != nil {
+		return
+	}
+	if string(mb[0].Bytes()) == "marker" {
+		_ = link.Writer.WriteMultiBuffer(mb)
+		return
+	}
+	buf.ReleaseMulti(mb)
+	var packets buf.MultiBuffer
+	for i := range 17 {
+		b := buf.FromBytes([]byte{byte(i)})
+		packets = append(packets, b)
+	}
+	_ = link.Writer.WriteMultiBuffer(packets)
+	common.Close(link.Writer)
+	<-ctx.Done() // the reader observed EOF after processing the entire batch
+	close(o.drained)
+}
+
+func TestDialUDPQueue(t *testing.T) {
+	out := &udpBurst{drained: make(chan struct{})}
+	conn, err := core.DialUDP(t.Context(), &core.Instance{Dispatcher: dispatchtest.New(t, out)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	dest := &net.UDPAddr{IP: net.LocalHostIP.IP(), Port: 53}
+	if _, err := conn.WriteTo([]byte("request"), dest); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-out.drained:
+	case <-time.After(3 * time.Second):
+		t.Fatal("UDP reader blocked on a full queue")
+	}
+	b := make([]byte, 1)
+	for i := range 16 {
+		if n, src, err := conn.ReadFrom(b); err != nil || n != 1 || b[0] != byte(i) || src.String() != dest.String() {
+			t.Fatalf("packet %d: got %v from %v, err=%v", i, b, src, err)
+		}
+	}
+	// If packet 17 was retained, it would arrive before the marker on the new link.
+	if _, err := conn.WriteTo([]byte("marker"), dest); err != nil {
+		t.Fatal(err)
+	}
+	marker := make([]byte, 6)
+	if n, _, err := conn.ReadFrom(marker); err != nil || string(marker[:n]) != "marker" {
+		t.Fatalf("unexpected packet after draining queue: %q, %v", marker[:n], err)
+	}
+}
+
+func TestDialUDPReadBeforeWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		conn, err := core.DialUDP(ctx, &core.Instance{Dispatcher: new(dispatcher.Dispatcher)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			if _, _, err := conn.ReadFrom(make([]byte, 1)); err != io.EOF {
+				t.Errorf("ReadFrom returned %v, want EOF", err)
+			}
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		if err := conn.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
