@@ -24,6 +24,7 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/platform"
+	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core/configpb"
 	xruntime "github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet"
@@ -95,10 +96,11 @@ func decodeApps(config *Config) (appConfig, error) {
 		if pool, ok := cfg.(*fakedns.FakeDnsPool); ok {
 			cfg = &fakedns.FakeDnsPoolMulti{Pools: []*fakedns.FakeDnsPool{pool}}
 		}
-		if seen[message.Type] {
-			return apps, errors.New("duplicate app configuration: ", message.Type)
+		kind := serial.GetMessageType(cfg)
+		if seen[kind] {
+			return apps, errors.New("duplicate app configuration: ", kind)
 		}
-		seen[message.Type] = true
+		seen[kind] = true
 		switch cfg := cfg.(type) {
 		case *log.Config:
 			apps.log = cfg
@@ -117,9 +119,6 @@ func decodeApps(config *Config) (appConfig, error) {
 		case *dns.Config:
 			apps.dns = cfg
 		case *fakedns.FakeDnsPoolMulti:
-			if apps.fakeDNS != nil {
-				return apps, errors.New("duplicate FakeDNS configuration")
-			}
 			apps.fakeDNS = cfg
 		case *router.Config:
 			apps.router = cfg
@@ -135,7 +134,7 @@ func decodeApps(config *Config) (appConfig, error) {
 		case *metrics.Config:
 			apps.metrics = cfg
 		default:
-			return apps, errors.New("unsupported app configuration: ", message.Type)
+			return apps, errors.New("unsupported app configuration: ", kind)
 		}
 	}
 	return apps, nil
