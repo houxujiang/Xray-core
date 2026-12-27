@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -118,7 +119,7 @@ type UserLevelMatcher struct {
 
 func NewUserLevelMatcher(list *net.PortList) (*UserLevelMatcher, error) {
 	for _, r := range list.Range {
-		if r.From > 65535 || r.To > 65535 {
+		if r.From > math.MaxUint16 || r.To > math.MaxUint16 {
 			return nil, errors.New("invalid user level range: ", r.From, "-", r.To)
 		}
 	}
@@ -126,7 +127,10 @@ func NewUserLevelMatcher(list *net.PortList) (*UserLevelMatcher, error) {
 }
 
 func (m *UserLevelMatcher) Apply(ctx *Context) bool {
-	return len(m.levels) == 0 || m.levels.Contains(0) || m.levels.Contains(net.Port(ctx.UserLevel))
+	if len(m.levels) == 0 || m.levels.Contains(0) {
+		return true
+	}
+	return ctx.UserLevel <= math.MaxUint16 && m.levels.Contains(net.Port(ctx.UserLevel))
 }
 
 // NewPortMatcher create a new port matcher that can match source or local or destination port

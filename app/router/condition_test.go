@@ -205,6 +205,10 @@ func TestRoutingRule(t *testing.T) {
 					output: true,
 				},
 				{
+					input:  withInbound(&session.Inbound{User: &protocol.MemoryUser{Level: 65537}}),
+					output: false,
+				},
+				{
 					input:  withBackground(),
 					output: false,
 				},
@@ -217,6 +221,7 @@ func TestRoutingRule(t *testing.T) {
 				},
 			},
 			test: []ruleTest{
+				{input: withInbound(&session.Inbound{User: &protocol.MemoryUser{Level: 65536}}), output: true},
 				{input: withBackground(), output: true},
 				{
 					input:  withInbound(&session.Inbound{User: &protocol.MemoryUser{Level: 42}}),

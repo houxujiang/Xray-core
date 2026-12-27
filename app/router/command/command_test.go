@@ -326,7 +326,7 @@ func TestServiceTestRoute(t *testing.T) {
 			},
 			{
 				Networks:  []net.Network{net.Network_UDP, net.Network_TCP},
-				TargetTag: &router.RoutingRule_Tag{Tag: "out"},
+				TargetTag: &router.RoutingRule_Tag{Tag: "fallback"},
 			},
 		},
 	}, mocks.NewDNSClient(mockCtl), mocks.NewOutboundManager(mockCtl), nil))
@@ -363,6 +363,7 @@ func TestServiceTestRoute(t *testing.T) {
 			{Network: net.Network_UDP, Protocol: "bittorrent", OutboundTag: "blocked"},
 			{User: "example@example.com", OutboundTag: "out"},
 			{UserLevel: 42, OutboundTag: "out"},
+			{UserLevel: 65578, Network: net.Network_TCP, OutboundTag: "fallback"},
 			{
 				UserLevel: 42, TargetDomain: "example.org",
 				SourceIPs:   [][]byte{{192, 0, 2, 1}, {192, 0, 2, 2}},

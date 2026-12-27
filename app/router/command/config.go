@@ -22,7 +22,7 @@ func AsRoutingContext(r *RoutingContext) *router.Context {
 		TargetDomain: r.TargetDomain,
 		Protocol:     r.Protocol,
 		User:         r.User,
-		UserLevel:    uint16(r.UserLevel),
+		UserLevel:    r.UserLevel,
 		Attributes:   r.Attributes,
 		VlessRoute:   net.Port(r.VlessRoute),
 	}
@@ -73,7 +73,7 @@ func (fields routeFields) message(r router.Route) *RoutingContext {
 		case "port_local":
 			s.LocalPort = uint32(r.LocalPort)
 		case "user_level":
-			s.UserLevel = uint32(r.UserLevel)
+			s.UserLevel = r.UserLevel
 		case "domain":
 			s.TargetDomain = r.TargetDomain
 		case "protocol":
