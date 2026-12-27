@@ -27,9 +27,7 @@ func TestWeight(t *testing.T) {
 				Match:  `\bx\d+(\.\d+)?\b`,
 			},
 		},
-		1, func(v, w float64) float64 {
-			return v * w
-		},
+		1,
 	)
 	tags := []string{
 		"node name, x5, and more",
@@ -47,14 +45,5 @@ func TestWeight(t *testing.T) {
 	}
 	if !reflect.DeepEqual(expected, actual) {
 		t.Errorf("expected: %v, actual: %v", expected, actual)
-	}
-	// test scale
-	expected2 := []float64{1000, 80, 150, 1000, 101, 10}
-	actual2 := make([]float64, 0)
-	for _, tag := range tags {
-		actual2 = append(actual2, manager.Apply(tag, 10))
-	}
-	if !reflect.DeepEqual(expected2, actual2) {
-		t.Errorf("expected2: %v, actual2: %v", expected2, actual2)
 	}
 }

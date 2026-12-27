@@ -10,16 +10,13 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 )
 
-type weightScaler func(value, weight float64) float64
-
 var numberFinder = regexp.MustCompile(`\d+(\.\d+)?`)
 
 // NewWeightManager creates a new WeightManager with settings
-func NewWeightManager(s []*StrategyWeight, defaultWeight float64, scaler weightScaler) *WeightManager {
+func NewWeightManager(s []*StrategyWeight, defaultWeight float64) *WeightManager {
 	return &WeightManager{
 		settings:      s,
 		cache:         make(map[string]float64),
-		scaler:        scaler,
 		defaultWeight: defaultWeight,
 	}
 }
@@ -28,7 +25,6 @@ func NewWeightManager(s []*StrategyWeight, defaultWeight float64, scaler weightS
 type WeightManager struct {
 	settings      []*StrategyWeight
 	cache         map[string]float64
-	scaler        weightScaler
 	defaultWeight float64
 	mu            sync.Mutex
 }
@@ -44,11 +40,6 @@ func (s *WeightManager) Get(tag string) float64 {
 	weight = s.findValue(tag)
 	s.cache[tag] = weight
 	return weight
-}
-
-// Apply applies weight to the value
-func (s *WeightManager) Apply(tag string, value float64) float64 {
-	return s.scaler(value, s.Get(tag))
 }
 
 func (s *WeightManager) findValue(tag string) float64 {

@@ -35,12 +35,7 @@ func (l *LeastLoadStrategy) GetPrincipleTarget(strings []string) []string {
 func NewLeastLoadStrategy(settings *StrategyLeastLoadConfig) *LeastLoadStrategy {
 	return &LeastLoadStrategy{
 		settings: settings,
-		costs: NewWeightManager(
-			settings.Costs, 1,
-			func(value, cost float64) float64 {
-				return value * math.Pow(cost, 0.5)
-			},
-		),
+		costs:    NewWeightManager(settings.Costs, 1),
 	}
 }
 
@@ -139,22 +134,21 @@ func (s *LeastLoadStrategy) getNodes(candidates []string) []*node {
 	for _, v := range results.Status {
 		if s.shouldSelectNode(v, candidates) {
 			record := &node{
-				Tag:              v.OutboundTag,
-				CountAll:         1,
-				CountFail:        1,
-				RTTAverage:       time.Duration(v.Delay) * time.Millisecond,
-				RTTDeviation:     time.Duration(v.Delay) * time.Millisecond,
-				RTTDeviationCost: time.Duration(s.costs.Apply(v.OutboundTag, float64(time.Duration(v.Delay)*time.Millisecond))),
+				Tag:          v.OutboundTag,
+				CountAll:     1,
+				CountFail:    1,
+				RTTAverage:   time.Duration(v.Delay) * time.Millisecond,
+				RTTDeviation: time.Duration(v.Delay) * time.Millisecond,
 			}
 
 			if v.HealthPing != nil {
 				record.RTTAverage = time.Duration(v.HealthPing.Average)
 				record.RTTDeviation = time.Duration(v.HealthPing.Deviation)
-				record.RTTDeviationCost = time.Duration(s.costs.Apply(v.OutboundTag, float64(v.HealthPing.Deviation)))
 				record.CountAll = int(v.HealthPing.All)
 				record.CountFail = int(v.HealthPing.Fail)
 			}
 
+			record.RTTDeviationCost = time.Duration(float64(record.RTTDeviation) * math.Sqrt(s.costs.Get(v.OutboundTag)))
 			ret = append(ret, record)
 		}
 	}

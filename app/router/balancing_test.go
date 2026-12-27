@@ -2,6 +2,7 @@ package router
 
 import (
 	"testing"
+	"time"
 
 	"github.com/xtls/xray-core/app/observatory"
 )
@@ -35,5 +36,22 @@ func TestBalancerObservations(t *testing.T) {
 		if got := strategy.PickOutbound([]string{"down"}); got != "" {
 			t.Fatalf("%T returned unhealthy tag %q", strategy, got)
 		}
+	}
+}
+
+func TestLeastLoadDeviationCost(t *testing.T) {
+	report := new(probeReport)
+	report.Status = []*observatory.OutboundStatus{
+		{OutboundTag: "standard", Alive: true, Delay: 5},
+		{OutboundTag: "burst", Alive: true, Delay: 50, HealthPing: &observatory.HealthPingMeasurementResult{Deviation: int64(2 * time.Millisecond)}},
+	}
+	strategy := NewLeastLoadStrategy(&StrategyLeastLoadConfig{Costs: []*StrategyWeight{{Match: "standard", Value: 4}, {Match: "burst", Value: 9}}})
+	strategy.observer = report
+	nodes := strategy.getNodes([]string{"standard", "burst"})
+	if len(nodes) != 2 {
+		t.Fatalf("got %d nodes, want 2", len(nodes))
+	}
+	if nodes[0].Tag != "burst" || nodes[0].RTTDeviationCost != 6*time.Millisecond || nodes[1].RTTDeviationCost != 10*time.Millisecond {
+		t.Fatalf("unexpected weighted deviations: %s=%v, %s=%v", nodes[0].Tag, nodes[0].RTTDeviationCost, nodes[1].Tag, nodes[1].RTTDeviationCost)
 	}
 }
