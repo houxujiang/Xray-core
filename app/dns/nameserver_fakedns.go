@@ -30,13 +30,7 @@ func (f *FakeDNSServer) QueryIP(ctx context.Context, domain string, opt dns.IPOp
 		return nil, 0, errors.New("Unable to locate a fake DNS Engine")
 	}
 
-	var ips []net.Address
-	if fkr0, ok := f.fakeDNSEngine.(dns.FakeDNSEngineRev0); ok {
-		ips = fkr0.GetFakeIPForDomain3(domain, opt.IPv4Enable, opt.IPv6Enable)
-	} else {
-		ips = f.fakeDNSEngine.GetFakeIPForDomain(domain)
-	}
-
+	ips := f.fakeDNSEngine.GetFakeIPForDomain3(domain, opt.IPv4Enable, opt.IPv6Enable)
 	netIP, err := toNetIP(ips)
 	if err != nil {
 		return nil, 0, errors.New("Unable to convert IP to net ip").Base(err)

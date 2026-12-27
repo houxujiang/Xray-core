@@ -58,14 +58,13 @@ func (f DNSThenOthersSniffResult) Domain() string {
 }
 
 func newFakeDNSThenOthers(engine dns.FakeDNSEngine, others []protocolSnifferWithMetadata) protocolSnifferWithMetadata {
-	pool, _ := engine.(dns.FakeDNSEngineRev0)
 	return protocolSnifferWithMetadata{protocolSniffer: func(ctx context.Context, payload []byte) (SniffResult, error) {
 		outbounds := session.OutboundsFromContext(ctx)
 		target := outbounds[len(outbounds)-1].Target
 		if result, err := sniffFakeDNS(ctx, engine, target); err == nil {
 			return result, nil
 		}
-		if pool == nil || !pool.IsIPInIPPool(target.Address) {
+		if !engine.IsIPInIPPool(target.Address) {
 			return nil, common.ErrNoClue
 		}
 		for _, other := range others {
