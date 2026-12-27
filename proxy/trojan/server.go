@@ -252,12 +252,19 @@ func (s *Server) handleUDPPayload(ctx context.Context, sessionPolicy policy.Sess
 				return
 			}
 			clientWriter.Target = dest
-			if err := clientWriter.WriteMultiBuffer(mb); err != nil {
-				errors.LogWarningInner(ctx, err, "failed to write response")
-				cancel()
-				return
+			for i := range mb {
+				if ctx.Err() != nil {
+					buf.ReleaseMulti(mb[i:])
+					break
+				}
+				if err := clientWriter.WriteMultiBuffer(mb[i : i+1]); err != nil {
+					buf.ReleaseMulti(mb[i+1:])
+					errors.LogWarningInner(ctx, err, "failed to write response")
+					cancel()
+					return
+				}
+				timer.Update()
 			}
-			timer.Update()
 		}
 	}()
 	defer udpServer.Close()

@@ -15,6 +15,7 @@ import (
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
+	"github.com/xtls/xray-core/common/protocol/udp"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/proxy"
@@ -191,24 +192,19 @@ func (s *Server) processTCP(ctx context.Context, conn stat.Connection, dispatche
 func (s *Server) handleUDPPayload(ctx context.Context, conn stat.Connection, dispatcher *dispatcher.Dispatcher) error {
 	udpServer := dispatcher.NewUDPDispatcher()
 	go func() {
+		writer := UDPWriter{Writer: conn}
 		for {
 			ctx, _, mb, err := udpServer.ReadBatch()
 			if err != nil {
 				return
 			}
-			request := protocol.RequestHeaderFromContext(ctx)
-			if request == nil {
+			writer.Request = protocol.RequestHeaderFromContext(ctx)
+			if writer.Request == nil {
 				errors.LogWarning(ctx, "missing UDP request header")
 				buf.ReleaseMulti(mb)
 				continue
 			}
-			writer := UDPWriter{Writer: conn, Request: request}
-			// A failed datagram must not discard the rest of the batch.
-			for i := range mb {
-				if err := writer.WriteMultiBuffer(mb[i : i+1]); err != nil {
-					errors.LogWarningInner(ctx, err, "failed to write UDP response")
-				}
-			}
+			udp.WriteDatagrams(ctx, &writer, mb)
 		}
 	}()
 	defer udpServer.Close()
