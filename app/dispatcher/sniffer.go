@@ -19,94 +19,73 @@ type SniffResult interface {
 	Domain() string
 }
 
-type protocolSniffer func(context.Context, []byte) (SniffResult, error)
-
-type protocolSnifferWithMetadata struct {
-	protocolSniffer protocolSniffer
-	// A Metadata sniffer will be invoked on connection establishment only, with nil body,
-	// for both TCP and UDP connections
-	// It will not be shown as a traffic type for routing unless there is no other successful sniffing.
-	metadataSniffer bool
-	network         net.Network
-}
-
 type Sniffer struct {
-	sniffer []protocolSnifferWithMetadata
+	fakeDNS *fakedns.Engine
+	network net.Network
+	pending []protocolSniffer
 }
+
+type protocolSniffer uint8
+
+const (
+	sniffHTTP protocolSniffer = iota
+	sniffTLS
+	sniffBitTorrent
+	sniffQUIC
+	sniffUTP
+)
 
 func NewSniffer(fakeDNS *fakedns.Engine) *Sniffer {
-	ret := &Sniffer{
-		sniffer: []protocolSnifferWithMetadata{
-			{func(c context.Context, b []byte) (SniffResult, error) { return http.SniffHTTP(b, c) }, false, net.Network_TCP},
-			{func(c context.Context, b []byte) (SniffResult, error) { return tls.SniffTLS(b) }, false, net.Network_TCP},
-			{func(c context.Context, b []byte) (SniffResult, error) { return bittorrent.SniffBittorrent(b) }, false, net.Network_TCP},
-			{func(c context.Context, b []byte) (SniffResult, error) { return quic.SniffQUIC(b) }, false, net.Network_UDP},
-			{func(c context.Context, b []byte) (SniffResult, error) { return bittorrent.SniffUTP(b) }, false, net.Network_UDP},
-		},
-	}
-	if fakeDNS != nil {
-		combined := newFakeDNSThenOthers(fakeDNS, ret.sniffer)
-		ret.sniffer = append([]protocolSnifferWithMetadata{combined}, ret.sniffer...)
-		ret.sniffer = append(ret.sniffer, newFakeDNSSniffer(fakeDNS))
-	}
-	return ret
+	return &Sniffer{fakeDNS: fakeDNS}
 }
 
 var errUnknownContent = errors.New("unknown content")
 
-func (s *Sniffer) Sniff(c context.Context, payload []byte, network net.Network) (SniffResult, error) {
-	var pendingSniffer []protocolSnifferWithMetadata
-	for _, si := range s.sniffer {
-		protocolSniffer := si.protocolSniffer
-		if si.metadataSniffer || si.network != network {
-			continue
+func (s *Sniffer) Sniff(ctx context.Context, payload []byte, network net.Network) (SniffResult, error) {
+	if s.network != network || s.pending == nil {
+		switch network {
+		case net.Network_TCP:
+			s.pending = []protocolSniffer{sniffHTTP, sniffTLS, sniffBitTorrent}
+		case net.Network_UDP:
+			s.pending = []protocolSniffer{sniffQUIC, sniffUTP}
+		default:
+			return nil, errUnknownContent
 		}
-		result, err := protocolSniffer(c, payload)
-		if err == common.ErrNoClue {
-			pendingSniffer = append(pendingSniffer, si)
-			continue
-		} else if err == protocol.ErrProtoNeedMoreData { // Sniffer protocol matched, but need more data to complete sniffing
-			s.sniffer = []protocolSnifferWithMetadata{si}
+		s.network = network
+	}
+	// Retry only undecided protocols. A recognized partial header owns the next attempt.
+	pending := s.pending[:0]
+	for _, kind := range s.pending {
+		var result SniffResult
+		var err error
+		switch kind {
+		case sniffHTTP:
+			result, err = http.SniffHTTP(payload, ctx)
+		case sniffTLS:
+			result, err = tls.SniffTLS(payload)
+		case sniffBitTorrent:
+			result, err = bittorrent.SniffBittorrent(payload)
+		case sniffQUIC:
+			result, err = quic.SniffQUIC(payload)
+		case sniffUTP:
+			result, err = bittorrent.SniffUTP(payload)
+		}
+		switch err {
+		case nil:
+			if result != nil {
+				return result, nil
+			}
+		case common.ErrNoClue:
+			pending = append(pending, kind)
+		case protocol.ErrProtoNeedMoreData:
+			s.pending = append(s.pending[:0], kind)
 			return nil, err
 		}
-
-		if err == nil && result != nil {
-			return result, nil
-		}
 	}
-
-	if len(pendingSniffer) > 0 {
-		s.sniffer = pendingSniffer
+	s.pending = pending
+	if len(pending) > 0 {
 		return nil, common.ErrNoClue
 	}
-
-	return nil, errUnknownContent
-}
-
-func (s *Sniffer) SniffMetadata(c context.Context) (SniffResult, error) {
-	var pendingSniffer []protocolSnifferWithMetadata
-	for _, si := range s.sniffer {
-		s := si.protocolSniffer
-		if !si.metadataSniffer {
-			pendingSniffer = append(pendingSniffer, si)
-			continue
-		}
-		result, err := s(c, nil)
-		if err == common.ErrNoClue {
-			pendingSniffer = append(pendingSniffer, si)
-			continue
-		}
-
-		if err == nil && result != nil {
-			return result, nil
-		}
-	}
-
-	if len(pendingSniffer) > 0 {
-		s.sniffer = pendingSniffer
-		return nil, common.ErrNoClue
-	}
-
 	return nil, errUnknownContent
 }
 
